@@ -25,6 +25,13 @@ NUM_CLASSES = 2
 NUM_WAYPOINTS = 3
 
 # -----------------------------------------------------------------------------
+# Loss weights  —  L = λ_seg·L_seg + λ_wp·L_wp + λ_bc·L_bc
+# -----------------------------------------------------------------------------
+LAMBDA_SEG = 1.0   # weight for segmentation loss (L_Dice + L_BCE)
+LAMBDA_WP  = 1.0   # weight for waypoint regression loss
+LAMBDA_BC  = 0.1   # weight for boundary consistency constraint
+
+# -----------------------------------------------------------------------------
 # Hardware
 # -----------------------------------------------------------------------------
 DEVICE = "cpu"

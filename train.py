@@ -109,7 +109,11 @@ print_model_summary(model)
 # LOSS
 ############################################################
 
-criterion = MultiTaskLoss()
+criterion = MultiTaskLoss(
+    lambda_seg=config.LAMBDA_SEG,
+    lambda_wp=config.LAMBDA_WP,
+    lambda_bc=config.LAMBDA_BC
+)
 
 ############################################################
 # OPTIMIZER
