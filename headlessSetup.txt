@@ -1,0 +1,123 @@
+############################################
+how to setup camera capture service:
+run:
+sudo nano /etc/systemd/system/agroadas_camera.service
+
+paste this content into agroadas_camera.service:
+[Unit]
+Description=IAgroADAS Camera Capture
+After=network.target
+
+[Service]
+User=mircea
+WorkingDirectory=/home/mircea
+ExecStart=/usr/bin/python3 /home/mircea/Desktop/AgroADAS/scripts/capture.py
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+
+run these commands at the end:
+sudo systemctl daemon-reload
+sudo systemctl enable agroadas_camera.service
+sudo systemctl start agroadas_camera.service
+sudo systemctl status agroadas_camera.service
+
+############################################
+how to setup Opencv for C++ Linux:
+sudo apt get update
+sudo apt install python3-Opencv libjsoncpp-dev
+
+############################################
+how to setup libtorch for x64-x86 C++ Linux:
+go to: https://pytorch.org/get-started/locally/
+select: Stable, Linux, LibTorch, C++/Java, CPU
+cd Downloads
+wget https://download.pytorch.org/libtorch/cpu/libtorch-shared-with-deps-2.9.1%2Bcpu.zip
+unzip libtorch-*.zip
+sudo mv libtorch /opt/libtorch
+
+############################################
+ensure you have libcamera installed:
+sudo apt install libcamera-dev libcamera-apps
+
+############################################
+in Visual Studio, move to folder agroadas_inference
+cmake build .
+expected output:
+mircea@raspberrypi:~/Desktop/AgroADAS/agroadas_inference $ cmake build .
+-- Found OpenCV version: 4.10.0
+-- Found Torch
+-- Found PkgConfig: /usr/bin/pkg-config (found version "1.8.1")
+-- Checking for module 'libcamera'
+--   Found libcamera, version 0.6.0
+-- Found LibCamera
+-- Configuring done (0.2s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/mircea/Desktop/AgroADAS/agroadas_inference
+if you see this, you are good to go
+
+############################################
+make sure you have the CPP extension installed into visual studio code
+
+############################################
+updates build command:
+Release:
+cmake -S . -B build
+Debug:
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+this should create the build folder and place there all the build related files
+and then 
+cmake --build build
+
+############################################
+how to generate libtorch for aarch64 (brace for 10 hour compilation)
+git clone --recursive https://github.com/pytorch/pytorch
+cd pytorch
+git checkout v2.5.1
+#pytorch commit: a8d6afb511a69687bbb2b7e88a3cf67917e1697e
+git submodule sync
+git submodule update --init --recursive
+
+export BUILD_SHARED_LIBS=ON
+export USE_NNPACK=OFF
+export USE_QNNPACK=ON
+export USE_PYTORCH_QNNPACK=ON
+export USE_XNNPACK=ON
+export BUILD_MOBILE_AUTOGRAD=OFF
+export BUILD_TEST=OFF
+export BUILD_BINARY=OFF
+export BUILD_PYTHON=OFF
+export USE_OPENMP=ON
+export USE_MKLDNN=OFF
+export USE_FBGEMM=OFF
+export USE_CUDA=OFF
+export USE_ROCM=OFF
+export USE_METAL=OFF
+
+# python setup.py develop <-- best not, too resource agrresive, leads to overheating & freeze, just move to next commands
+
+cmake -S . -B build \
+  -DBUILD_SHARED_LIBS=ON \
+  -DCMAKE_INSTALL_PREFIX=/opt/libtorch
+
+cmake --build build -j1
+cmake --install build
+
+#go to /opt
+cp -r libtorch /home/mircea/Desktop/AgroADAS/agroadas_inference/thirdparty/
+
+# as of 19th January 2026, libtorch 2.8.1 does not have a proper QuantConv2D for ARM. 
+# as such inference with a quantized ViT model is impossible on ARM.
+# even with QNNPACK & PYTORCH_QNNPACK set to ON you will get this dead end error:
+# RuntimeError: Could not run 'quantized::conv2d.new' with arguments from the 'CPU' backend. 
+# This could be because the operator doesn't exist for this backend, or was omitted during the selective/custom build process (if using custom build). 
+# If you are a Facebook employee using PyTorch on mobile, please visit https://fburl.com/ptmfixes for possible resolutions. 
+# 'quantized::conv2d.new' is only available for these backends: 
+# [Meta, QuantizedCPU, BackendSelect, Python, FuncTorchDynamicLayerBackMode, Functionalize, Named, Conjugate, Negative, ZeroTensor, ADInplaceOrView, AutogradOther, AutogradCPU, AutogradCUDA, AutogradXLA, AutogradMPS, AutogradXPU, AutogradHPU, AutogradLazy, AutogradMeta, Tracer, AutocastCPU, AutocastXPU, AutocastMPS, AutocastCUDA, FuncTorchBatched, BatchedNestedTensor, FuncTorchVmapMode, Batched, VmapMode, FuncTorchGradWrapper, PythonTLSSnapshot, FuncTorchDynamicLayerFrontMode, PreDispatch, PythonDispatcher].
+
+# as of 22nd of February 2027, pytorch's vit_b_16 model is an overkill model that does not manage to fix the dataset features
+# the alternative coems in the shape of timm\s tiny-vit with about 6 milion parameters. installable through pip:
+pip install timm
+# the model is able to increase the detection rate for rabbit but still confuses misc with background which in turn requires dataset expansion for the 2 classes
+# the unquantized model is now ~25MB, while the quantized one ~5MB with an average execution time of 3 seconds (than compared to 8s for vit_b_16)
