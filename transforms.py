@@ -3,11 +3,13 @@ AgroADAS Transforms
 
 Author: Mircea Suceveanu
 
-Applies identical transformations to:
+Applies identical spatial transformations to:
 
     - RGB image
     - semantic mask
-    - waypoint coordinates
+
+Waypoints are computed after transforms via Phi(B) in dataset.py and
+are therefore not handled here.
 """
 
 import random
@@ -45,13 +47,7 @@ class Resize:
     def __call__(self, sample):
 
         image = sample["image"]
-        mask = sample["mask"]
-        waypoints = sample["waypoints"]
-
-        h, w = image.shape[:2]
-
-        sx = self.width / w
-        sy = self.height / h
+        mask  = sample["mask"]
 
         image = cv2.resize(
             image,
@@ -65,12 +61,8 @@ class Resize:
             interpolation=cv2.INTER_NEAREST
         )
 
-        waypoints[:, 0] *= sx
-        waypoints[:, 1] *= sy
-
         sample["image"] = image
-        sample["mask"] = mask
-        sample["waypoints"] = waypoints
+        sample["mask"]  = mask
 
         return sample
 
@@ -91,19 +83,13 @@ class RandomHorizontalFlip:
             return sample
 
         image = sample["image"]
-        mask = sample["mask"]
-        waypoints = sample["waypoints"]
-
-        width = image.shape[1]
+        mask  = sample["mask"]
 
         image = cv2.flip(image, 1)
-        mask = cv2.flip(mask, 1)
-
-        waypoints[:, 0] = width - waypoints[:, 0]
+        mask  = cv2.flip(mask,  1)
 
         sample["image"] = image
-        sample["mask"] = mask
-        sample["waypoints"] = waypoints
+        sample["mask"]  = mask
 
         return sample
 
@@ -196,23 +182,29 @@ class ToTensor:
 
         image = image.transpose(2, 0, 1)
 
-        image = torch.tensor(
-            image,
-            dtype=torch.float32
-        )
-
-        mask = torch.tensor(
-            sample["mask"],
-            dtype=torch.long
-        )
-
-        waypoints = torch.tensor(
-            sample["waypoints"],
-            dtype=torch.float32
-        )
-
-        sample["image"] = image
-        sample["mask"] = mask
-        sample["waypoints"] = waypoints
+        sample["image"] = torch.tensor(image,            dtype=torch.float32)
+        sample["mask"]  = torch.tensor(sample["mask"],  dtype=torch.long)
 
         return sample
+
+
+############################################################
+# Composed transform pipelines
+############################################################
+
+import config
+
+train_transforms = Compose([
+    Resize(config.IMAGE_WIDTH, config.IMAGE_HEIGHT),
+    RandomHorizontalFlip(probability=0.5),
+    RandomBrightness(delta=25),
+    RandomContrast(lower=0.8, upper=1.2),
+    Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+    ToTensor(),
+])
+
+val_transforms = Compose([
+    Resize(config.IMAGE_WIDTH, config.IMAGE_HEIGHT),
+    Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+    ToTensor(),
+])

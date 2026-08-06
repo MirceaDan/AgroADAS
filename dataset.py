@@ -6,7 +6,13 @@ Author: Mircea Suceveanu
 Loads:
     - RGB images
     - Semantic masks
-    - Waypoint annotations
+
+Waypoints are derived automatically from the semantic boundary via the
+Boundary-to-Waypoint Mapping Operator Phi (phi.py):
+
+    W_gt = Phi(B),   B = partial L
+
+Pipeline: I -> S -> L -> B -> Phi(B) -> W_gt
 
 Folder structure:
 
@@ -14,18 +20,19 @@ datasets/
     train/
         images/
         masks/
-        waypoints/
 
 """
 
 from pathlib import Path
-import json
 
 import cv2
 import numpy as np
 
 import torch
 from torch.utils.data import Dataset
+
+from phi import phi
+import config
 
 
 class AgroADASDataset(Dataset):
@@ -39,8 +46,7 @@ class AgroADASDataset(Dataset):
         self.root_dir = Path(root_dir)
 
         self.image_dir = self.root_dir / "images"
-        self.mask_dir = self.root_dir / "masks"
-        self.waypoint_dir = self.root_dir / "waypoints"
+        self.mask_dir  = self.root_dir / "masks"
 
         self.transforms = transforms
 
@@ -82,29 +88,6 @@ class AgroADASDataset(Dataset):
 
         return mask
 
-    def load_waypoints(self, image_name):
-
-        json_name = Path(image_name).stem + ".json"
-
-        json_path = self.waypoint_dir / json_name
-
-        if not json_path.exists():
-
-            raise RuntimeError(
-                f"Waypoint file missing: {json_path}"
-            )
-
-        with open(json_path, "r") as f:
-
-            data = json.load(f)
-
-        waypoints = np.array(
-            data["waypoints"],
-            dtype=np.float32
-        )
-
-        return waypoints
-
     def __getitem__(self, idx):
 
         image_path = self.images[idx]
@@ -113,20 +96,22 @@ class AgroADASDataset(Dataset):
 
         mask = self.load_mask(image_path.name)
 
-        waypoints = self.load_waypoints(image_path.name)
-
         sample = {
-
             "image": image,
-
-            "mask": mask,
-
-            "waypoints": waypoints
-
+            "mask":  mask,
         }
 
+        # Apply spatial and photometric transforms (image + mask only)
         if self.transforms is not None:
-
             sample = self.transforms(sample)
+
+        # W_gt = Phi(B) — derive waypoints from the (transformed) mask
+        mask_np = (
+            sample["mask"].numpy()
+            if isinstance(sample["mask"], torch.Tensor)
+            else sample["mask"]
+        )
+        waypoints = phi(mask_np, config.NUM_WAYPOINTS)
+        sample["waypoints"] = torch.tensor(waypoints, dtype=torch.float32)
 
         return sample
