@@ -23,11 +23,11 @@ void Test::runStressTest(std::string& testDataPath)
 
         torch::jit::setGraphExecutorOptimize(false);
 
-        engine.loadModel("model/cgtat_q.pth");
+        engine.loadModel("model/agroadas_q.pth");
     }
     else
     {
-        engine.loadModel("model/cgtat.pth");
+        engine.loadModel("model/agroadas.pth");
     }
 
     for (const auto& entry : fs::directory_iterator(testDataPath)) {

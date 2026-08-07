@@ -126,16 +126,14 @@ bool loadFirstAvailableModel(InferenceEngine& engine)
     {
         candidates = {
             "model/agroadas_q.ts",
-            "model/agroadas_q.pth",
-            "model/cgtat_q.pth"
+            "model/agroadas_q.pth"
         };
     }
     else
     {
         candidates = {
             "model/agroadas.ts",
-            "model/agroadas.pth",
-            "model/cgtat.pth"
+            "model/agroadas.pth"
         };
     }
 
