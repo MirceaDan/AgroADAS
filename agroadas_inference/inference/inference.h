@@ -36,11 +36,16 @@ struct ModelInfo
     bool apply_softmax;
 };
 
+struct InferenceResult
+{
+    cv::Mat segmentationMask;
+    std::vector<cv::Point2f> waypoints;
+};
+
 class InferenceEngine {
 public:
     bool loadModel(const std::string &modelPath);
-    std::vector<float> softmax(const std::vector<float>& logits);
-    std::vector<float> run(const cv::Mat& frame);
+    InferenceResult run(const cv::Mat& frame);
     void loadModelInfo(const std::string &path);
     
     ModelInfo modelInfo;

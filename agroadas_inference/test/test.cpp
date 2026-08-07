@@ -8,23 +8,12 @@
 
 namespace fs = std::filesystem;
 
-int Test::argmax(std::vector<float>& v) 
-{
-    return std::distance(v.begin(),
-        std::max_element(v.begin(), v.end()));
-}
-
-ClassId Test::classFromString(std::string& s) 
-{
-    if (s == "A")  return ClassId::A;
-    return ClassId::B;
-}
-
 void Test::runStressTest(std::string& testDataPath)
 {
     using clock = std::chrono::high_resolution_clock;
 
-    int count = 0;
+    int validOutputs = 0;
+    int processed = 0;
     double totalMs = 0.0;
     InferenceEngine engine;
     engine.loadModelInfo("model/model_info.json");
@@ -46,8 +35,6 @@ void Test::runStressTest(std::string& testDataPath)
             continue;
 
         std::string filename = entry.path().filename().string();
-        std::string label = entry.path().stem().string();
-        label = label.substr(0, label.find('_'));
         cv::Mat img = cv::imread(entry.path().string());
         if (img.empty()) {
             std::cerr << "Failed to load " << entry.path() << "\n";
@@ -55,30 +42,26 @@ void Test::runStressTest(std::string& testDataPath)
         }  
         
         auto t0 = clock::now();
-        vector<float> confidenceScores = engine.run(img);
+        InferenceResult inference = engine.run(img);
         auto t1 = clock::now();
 
         double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         totalMs += ms;
-        int predictedIdx = argmax(confidenceScores);
-        ClassId predicted = static_cast<ClassId>(predictedIdx);
+        processed++;
 
-        ClassId groundTruth = classFromString(label);
-
-        if(predicted == groundTruth)
-        {
-            count++;
-        }
+        if (!inference.segmentationMask.empty())
+            validOutputs++;
 
         std::cout << "[TEST] " << entry.path().filename()
                   << " -> " << ms << " ms"
-                  << " predicted: " << ClassNames[predictedIdx] << "\n";
+                  << " mask: " << inference.segmentationMask.cols << "x" << inference.segmentationMask.rows
+                  << " waypoints: " << inference.waypoints.size() << "\n";
     }
 
     std::cout << "\n===== STRESS TEST RESULT =====\n";
-    std::cout << "Hit rate: " << count << "\n";
-    std::cout << "Avg inference: " << (totalMs / 10) << " ms\n";
+    std::cout << "Valid outputs: " << validOutputs << "\n";
+    std::cout << "Avg inference: " << (processed > 0 ? totalMs / processed : 0.0) << " ms\n";
     std::cout << "================================\n";
 
-    assert(count > 0);
+    assert(validOutputs > 0);
 }

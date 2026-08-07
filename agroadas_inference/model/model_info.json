@@ -1,10 +1,10 @@
 {
-    "model_name": "agroadas",
+    "model_name": "agroadas_sbcwl",
     "format": "torchscript",
     "quantized": false,
     "input": {
-        "width": 224,
-        "height": 224,
+        "width": 640,
+        "height": 480,
         "channels": 3,
         "layout": "NCHW",
         "dtype": "float32"
@@ -23,7 +23,12 @@
         ]
     },
     "classes": [
-        "A",
-        "B"
-    ]
+        "background",
+        "boundary"
+    ],
+    "output": {
+        "type": "tuple(segmentation,waypoints)",
+        "apply_softmax": false,
+        "num_waypoints": 3
+    }
 }
