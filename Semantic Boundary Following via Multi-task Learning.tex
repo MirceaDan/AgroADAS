@@ -1,0 +1,493 @@
+\documentclass[11pt]{article}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{geometry}
+
+\geometry{margin=2.5cm}
+
+\title{
+Semantic Boundary Constrained Waypoint Learning (SBCWL)\\
+A General Framework for Automatic Waypoint Supervision
+}
+
+\author{}
+\date{}
+
+\begin{document}
+
+\maketitle
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Motivation}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+Modern autonomous navigation systems frequently employ multi-task neural
+networks to jointly estimate semantic segmentation and trajectory-related
+information such as waypoints, centerlines or steering references.
+
+Although these prediction tasks describe the same physical scene, they are
+typically supervised independently. Consequently, two different annotation
+processes are required:
+
+\begin{itemize}
+\item dense pixel-wise semantic segmentation masks;
+\item sparse waypoint or trajectory annotations.
+\end{itemize}
+
+The second annotation process is considerably more expensive since waypoint
+labels usually require manual trajectory definition, pilot demonstrations or
+additional post-processing.
+
+The objective of the proposed framework is to reformulate waypoint supervision
+as a direct consequence of semantic perception.
+
+Instead of manually annotating waypoint locations, the proposed formulation
+derives waypoint supervision from semantic boundaries, allowing both tasks to
+share a common source of supervision.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Mathematical Formulation}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+Let
+
+\[
+I
+\in
+\mathbb{R}^{H\times W\times C}
+\]
+
+denote the input image acquired by an arbitrary perception sensor.
+
+Where
+
+\begin{itemize}
+\item $H$ is the image height;
+\item $W$ is the image width;
+\item $C$ denotes the number of image channels (RGB, RGB-D, grayscale,
+multispectral or any other sensing modality).
+\end{itemize}
+
+A shared feature extractor computes
+
+\[
+F=f_{\theta}(I),
+\]
+
+where
+
+\[
+F
+\in
+\mathbb{R}^{H'\times W'\times D}
+\]
+
+is the latent feature representation.
+
+The feature representation is shared between two prediction tasks.
+
+The semantic segmentation branch computes
+
+\[
+S=g_{\phi}(F),
+\]
+
+where
+
+\[
+S(x,y)
+\in
+[0,1]^K
+\]
+
+contains the class probabilities for every image location.
+
+Where
+
+\begin{itemize}
+\item $K$ denotes the number of semantic classes;
+\item $g_{\phi}$ represents the semantic segmentation head.
+\end{itemize}
+
+The corresponding discrete semantic label map is obtained as
+
+\[
+L(x,y)
+=
+\operatorname*{arg\,max}
+S(x,y).
+\]
+
+The semantic boundary is subsequently defined as
+
+\[
+\mathcal{B}
+=
+\partial L,
+\]
+
+or equivalently
+
+\[
+\mathcal{B}
+=
+\left\{
+(x,y)
+\mid
+\nabla L(x,y)\neq0
+\right\}.
+\]
+
+Where
+
+\begin{itemize}
+\item $\mathcal{B}$ denotes the extracted semantic boundary;
+\item $\partial$ represents the boundary extraction operator.
+\end{itemize}
+
+Unlike conventional perception pipelines, the semantic boundary is not treated
+as the final output of the segmentation branch, but as an intermediate
+geometric representation used to supervise waypoint prediction.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Boundary-to-Waypoint Mapping}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+Let
+
+\[
+W
+=
+\{
+p_1,p_2,\ldots,p_N
+\}
+\]
+
+denote an ordered sequence of navigation waypoints, where
+
+\[
+p_i=(u_i,v_i)
+\]
+
+represents the image coordinates of the $i$-th waypoint.
+
+Instead of manually annotating waypoint locations, the proposed framework
+introduces a Boundary-to-Waypoint Mapping Operator
+
+\[
+\Phi:
+\mathcal{B}
+\rightarrow
+W^{gt},
+\]
+
+which transforms the extracted semantic boundary into waypoint supervision.
+
+Consequently,
+
+\[
+W^{gt}
+=
+\Phi(\mathcal{B}).
+\]
+
+Unlike conventional datasets, waypoint labels are no longer considered an
+independent annotation task.
+
+Instead, semantic segmentation becomes the only manually annotated
+representation.
+
+The complete supervision pipeline therefore becomes
+
+\[
+I
+\longrightarrow
+S
+\longrightarrow
+L
+\longrightarrow
+\mathcal{B}
+\longrightarrow
+\Phi(\mathcal{B})
+\longrightarrow
+W^{gt}.
+\]
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\subsection{Waypoint Regression}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+The waypoint prediction branch estimates
+
+\[
+\hat{W}
+=
+h_{\psi}(F),
+\]
+
+where
+
+\[
+\hat{W}
+=
+\{
+\hat{p}_1,
+\hat{p}_2,
+\ldots,
+\hat{p}_N
+\}.
+\]
+
+Where
+
+\begin{itemize}
+
+\item $h_{\psi}$ denotes the waypoint regression head;
+
+\item $\hat{p}_i=(\hat{u}_i,\hat{v}_i)$ represents the predicted image-space
+coordinates of the $i$-th waypoint.
+
+\end{itemize}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Optimization}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+The semantic segmentation branch is optimized using
+
+\[
+L_{seg}
+=
+L_{Dice}
++
+L_{BCE}.
+\]
+
+Where
+
+\begin{itemize}
+
+\item $L_{Dice}$ is the Dice Loss encouraging region overlap;
+
+\item $L_{BCE}$ is the Binary Cross Entropy loss performing pixel-wise
+classification.
+
+\end{itemize}
+
+The waypoint regression branch minimizes
+
+\[
+L_{wp}
+=
+\frac{1}{N}
+\sum_{i=1}^{N}
+\|
+\hat{p}_i-p_i
+\|_2^2,
+\]
+
+where
+
+\[
+p_i
+\in
+W^{gt}
+=
+\Phi(\mathcal{B}).
+\]
+
+Therefore, the waypoint regression targets originate directly from semantic
+annotations.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\subsection{Boundary Consistency Constraint}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+To preserve geometric consistency between both prediction tasks, waypoint
+predictions are constrained to remain close to the extracted semantic
+boundary.
+
+Let
+
+\[
+d(\hat{p}_i,\mathcal{B})
+\]
+
+denote the Euclidean distance between waypoint
+
+\[
+\hat{p}_i
+\]
+
+and the nearest point belonging to the semantic boundary.
+
+The corresponding consistency term is defined as
+
+\[
+L_{bc}
+=
+\frac1N
+\sum_{i=1}^{N}
+d(\hat{p}_i,\mathcal{B})^2.
+\]
+
+This additional objective penalizes waypoint predictions that deviate from the
+semantic transition represented by
+
+\[
+\mathcal{B}.
+\]
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\subsection{Overall Objective}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+The complete optimization objective becomes
+
+\[
+L
+=
+\lambda_{seg}L_{seg}
++
+\lambda_{wp}L_{wp}
++
+\lambda_{bc}L_{bc},
+\]
+
+where
+
+\begin{itemize}
+
+\item $\lambda_{seg}$ controls semantic segmentation learning;
+
+\item $\lambda_{wp}$ controls waypoint regression;
+
+\item $\lambda_{bc}$ enforces geometric consistency between both prediction
+tasks.
+
+\end{itemize}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Discussion}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+Conventional autonomous navigation datasets usually require two independent
+annotation processes:
+
+\begin{enumerate}
+\item semantic segmentation labels;
+\item waypoint or trajectory annotations.
+\end{enumerate}
+
+The proposed SBCWL formulation replaces the second annotation process by a
+mapping from semantic boundaries,
+
+\[
+\boxed{
+\mathcal{B}
+\longrightarrow
+\Phi(\mathcal{B})
+=
+W^{gt}
+}
+\]
+
+thereby reducing the amount of manual supervision required during dataset
+construction.
+
+The proposed formulation is intentionally independent of
+
+\begin{itemize}
+
+\item the perception backbone;
+
+\item the semantic segmentation architecture;
+
+\item the waypoint regression architecture;
+
+\item the Boundary-to-Waypoint Mapping implementation;
+
+\item the vehicle kinematics;
+
+\item the downstream motion controller.
+
+\end{itemize}
+
+Consequently, SBCWL defines a general supervision framework rather than a
+specific neural network architecture.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Potential Applications}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+The proposed formulation is applicable to any navigation problem in which a
+trajectory is expected to follow a semantic boundary.
+
+Representative application domains include
+
+\begin{enumerate}
+
+\item autonomous agricultural tractors;
+
+\item autonomous passenger vehicles;
+
+\item agricultural field robots;
+
+\item robotic lawn mowers;
+
+\item autonomous snow plows;
+
+\item infrastructure inspection robots;
+
+\item UAVs inspecting roads, rivers, levees or pipelines;
+
+\item autonomous mining robots;
+
+\item autonomous underwater vehicles following seabed boundaries;
+
+\item auxiliary waypoint supervision for ADAS lane detection systems.
+
+\end{enumerate}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Main Contribution}
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+The proposed Semantic Boundary Constrained Waypoint Learning (SBCWL)
+formulation establishes a mathematical relationship between semantic
+segmentation and waypoint regression through a shared supervision mechanism.
+
+Instead of treating semantic perception and waypoint estimation as independent
+learning problems, waypoint supervision is obtained directly from semantic
+boundaries through a Boundary-to-Waypoint Mapping Operator,
+
+\[
+\boxed{
+I
+\longrightarrow
+F
+\longrightarrow
+S
+\longrightarrow
+L
+\longrightarrow
+\mathcal{B}
+\longrightarrow
+\Phi(\mathcal{B})
+\longrightarrow
+W^{gt}
+}
+\]
+
+where the generated waypoint labels supervise the waypoint regression branch.
+
+As a consequence, semantic segmentation becomes the only manually annotated
+representation required during training, while waypoint supervision is derived
+automatically from the extracted semantic boundary.
+
+This formulation is independent of the underlying perception architecture and
+may therefore be applied to multiple autonomous navigation systems without
+modifying the mathematical framework itself.
+
+\end{document}

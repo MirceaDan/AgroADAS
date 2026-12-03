@@ -1,0 +1,60 @@
+# AgroADAS Communication Protocols (v1.0)
+
+## 1. Android Application ↔ C++ Core Protocol (`v1.0`)
+
+Transport: Line-delimited UTF-8 JSON over TCP or WebSocket (default port `8765` on Raspberry Pi 5).
+
+### 1.1 Android → C++ Core Commands
+
+Every command MUST include `"protocol_version": "1.0"`, `"command"`, and `"timestamp_ms"`.
+
+| Command | Extra Fields | Behavior |
+|---|---|---|
+| `HEARTBEAT` | — | Refreshes operator communication watchdog |
+| `STOP` | — | High-priority immediate STOP; latches `STOPPED_LATCHED` |
+| `START_FOLLOW_ME` | — | Enters Follow Me (waits for explicit activation hand gesture) |
+| `START_COVERAGE` | `"task"` (`PLOWING`\|`MOWING`\|`SNOW_REMOVAL`), `"work_area": [[x,y], ...]` | Plans & starts coverage task if metric scale & matching tool are verified |
+| `PAUSE` | — | Pauses active task and stops motion/tool |
+| `RESUME` | — | Resumes paused task if no STOP/fault is latched |
+| `CANCEL` | — | Cancels active task and returns to `IDLE` |
+| `AUTHORIZED_RESTART` | `"auth_key"` | Clears latched STOP/fault only if key matches and all preflight checks pass |
+
+Example:
+```json
+{"protocol_version":"1.0","command":"START_COVERAGE","task":"MOWING","timestamp_ms":1700000000,"work_area":[[0.0,0.0],[5.0,0.0],[5.0,4.0],[0.0,4.0]]}
+```
+
+### 1.2 C++ Core → Android Telemetry
+
+Published at 10 Hz:
+```json
+{
+  "protocol_version": "1.0",
+  "timestamp_ms": 3750,
+  "task": "MOWING",
+  "state": "ACTIVE",
+  "pose": {"x": 0.498, "y": 0.042, "yaw": 1.530, "scale_mode": "METRIC", "valid": true},
+  "velocity": {"linear_mps": 0.500, "angular_radps": 0.000},
+  "tool": {"type": "MOWER", "state": "ACTIVE"},
+  "battery": {"percent": 86.0, "voltage_v": 24.6, "valid": true},
+  "safety": {"stop_latched": false, "fault_active": false, "stop_source": "NONE", "fault_code": "NONE", "detail": ""},
+  "work_progress": {"percent": 18.5, "completed_waypoints": 5, "total_waypoints": 27},
+  "obstacles": [{"x": 2.4, "y": 1.1, "r": 0.35}]
+}
+```
+
+---
+
+## 2. C++ Core ↔ Microcontroller Protocol (`v1`)
+
+Transport: UART / USB-CDC serial at `115200 8N1`, NMEA-style XOR-checksummed ASCII frames.
+
+Format:
+```
+$AGRO,v1,<seq>,<linear_mmps>,<angular_mradps>,<tool_id>,<tool_engage>,<estop>*<XOR_HEX>\n
+```
+
+- `<XOR_HEX>`: 2-digit uppercase hex XOR over all bytes strictly between `$` and `*`.
+- `<tool_id>`: `0=NONE, 1=PLOW, 2=MOWER, 3=SNOW_PLOW`.
+- `<estop>`: `1` forces immediate zero PWM and tool relay cut-off on the MCU.
+- Watchdog: If no valid checksummed frame arrives within `400 ms`, the MCU independently enters safe stop.
