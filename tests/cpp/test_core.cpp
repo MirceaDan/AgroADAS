@@ -255,6 +255,120 @@ void testProtocolRoundTripAndChecksum() {
     std::cout << "[PASS] testProtocolRoundTripAndChecksum\n";
 }
 
+void testStopOverridesEveryTaskAndBlocksAutoRestart() {
+    Polygon2D yard{{{0.0, 0.0}, {5.0, 0.0}, {5.0, 4.0}, {0.0, 4.0}}};
+    struct Case {
+        TaskType task;
+        ToolType tool;
+        CoverageTaskConfig cfg;
+        StopSource stop_source;
+    };
+    const Case cases[] = {
+        {TaskType::FOLLOW_ME, ToolType::NONE, {}, StopSource::VOICE_STOP},
+        {TaskType::PLOWING, ToolType::PLOW, CoverageTaskConfig::PlowingDefault(), StopSource::GESTURE_OPEN_PALM},
+        {TaskType::MOWING, ToolType::MOWER, CoverageTaskConfig::MowingDefault(), StopSource::ANDROID_STOP},
+        {TaskType::SNOW_REMOVAL, ToolType::SNOW_PLOW, CoverageTaskConfig::SnowRemovalDefault(), StopSource::HARDWARE_ESTOP},
+    };
+
+    for (const auto& c : cases) {
+        SimulatedVehicleController vehicle;
+        SimulatedToolController tool(c.tool, 150);
+        TaskManager tm(vehicle, tool);
+        TimestampMs t = 1000;
+        tm.step(t, healthySensors(t), healthyPose(t), healthyPerception(t), t, true);
+
+        std::string err;
+        if (c.task == TaskType::FOLLOW_ME) {
+            assert(tm.selectAndStartFollowMe(t, err));
+        } else {
+            assert(tm.selectAndStartCoverageTask(c.task, yard, c.cfg, t, err));
+        }
+        t += 100;
+        tm.step(t, healthySensors(t), healthyPose(t), healthyPerception(t), t, true);
+        assert(tm.taskState() == TaskState::ACTIVE);
+
+        // Trigger the assigned STOP source
+        t += 100;
+        auto p = healthyPerception(t);
+        auto s = healthySensors(t, c.stop_source == StopSource::HARDWARE_ESTOP);
+        if (c.stop_source == StopSource::VOICE_STOP) {
+            p.voice_commands.push_back(VoiceCommandEvent{VoiceCommandType::STOP, 0.90, t});
+            tm.step(t, s, healthyPose(t), p, t, true);
+        } else if (c.stop_source == StopSource::GESTURE_OPEN_PALM) {
+            p.gestures.push_back(HandGestureEvent{HandGestureType::OPEN_PALM_STOP, 1, 0.90, t});
+            tm.step(t, s, healthyPose(t), p, t, true);
+        } else if (c.stop_source == StopSource::ANDROID_STOP) {
+            tm.immediateStop(StopSource::ANDROID_STOP, t, "Operator pressed Android STOP");
+        } else {
+            tm.step(t, s, healthyPose(t), p, t, true);
+        }
+
+        assert(tm.safety().isStopLatched());
+        assert(vehicle.isStopped());
+        assert(tm.activeTask() == TaskType::NONE);
+
+        // Advance healthy frames (including releasing HW E-STOP): STOP MUST NOT auto-clear!
+        for (int i = 0; i < 4; ++i) {
+            t += 100;
+            tm.step(t, healthySensors(t, false), healthyPose(t), healthyPerception(t), t, true);
+        }
+        assert(tm.safety().isStopLatched());
+        assert(!tm.selectAndStartFollowMe(t, err));
+        assert(!tm.resumeTask(t, err));
+
+        // Explicit authorized restart clears latch once tool is safe-stopped and preflight passes
+        std::string reason;
+        assert(tm.requestAuthorizedRestart("AGROADAS_AUTHORIZED_RESET", t, reason));
+        assert(!tm.safety().isStopLatched());
+        assert(tm.taskState() == TaskState::IDLE);
+    }
+    std::cout << "[PASS] testStopOverridesEveryTaskAndBlocksAutoRestart\n";
+}
+
+void testAllRestartPreflightRejectionsAndMcuWatchdog() {
+    SimulatedVehicleController vehicle;
+    SimulatedToolController mower(ToolType::MOWER, 200);
+    TaskManager tm(vehicle, mower);
+
+    // Never-received MCU heartbeat during active motion must fault with MCU_TIMEOUT
+    TimestampMs t = 1000;
+    auto s_no_mcu = healthySensors(t);
+    s_no_mcu.mcu_heartbeat_ms = 0;
+    tm.step(t, s_no_mcu, healthyPose(t), healthyPerception(t), t, true);
+    std::string err;
+    assert(tm.selectAndStartFollowMe(t, err));
+    t += 100;
+    s_no_mcu = healthySensors(t);
+    s_no_mcu.mcu_heartbeat_ms = 0;
+    tm.step(t, s_no_mcu, healthyPose(t), healthyPerception(t), t, true);
+    assert(tm.safety().isFaultActive());
+    assert(tm.safety().status().active_fault == FaultCode::MCU_TIMEOUT);
+
+    // Preflight rejection checks directly on SafetySupervisor
+    SafetySupervisor sup;
+    sup.triggerImmediateStop(StopSource::ANDROID_STOP, t, "test");
+    RestartPreflightState pf{true, true, true, true, true, true, true};
+    std::string reason;
+
+    auto bad = pf; bad.hardware_estop_clear = false;
+    assert(!sup.requestAuthorizedRestart("AGROADAS_AUTHORIZED_RESET", bad, t, reason));
+    bad = pf; bad.vehicle_stopped = false;
+    assert(!sup.requestAuthorizedRestart("AGROADAS_AUTHORIZED_RESET", bad, t, reason));
+    bad = pf; bad.tool_safe_stopped = false;
+    assert(!sup.requestAuthorizedRestart("AGROADAS_AUTHORIZED_RESET", bad, t, reason));
+    bad = pf; bad.perception_fresh = false;
+    assert(!sup.requestAuthorizedRestart("AGROADAS_AUTHORIZED_RESET", bad, t, reason));
+    bad = pf; bad.localization_fresh = false;
+    assert(!sup.requestAuthorizedRestart("AGROADAS_AUTHORIZED_RESET", bad, t, reason));
+    bad = pf; bad.mcu_healthy = false;
+    assert(!sup.requestAuthorizedRestart("AGROADAS_AUTHORIZED_RESET", bad, t, reason));
+    bad = pf; bad.comms_healthy = false;
+    assert(!sup.requestAuthorizedRestart("AGROADAS_AUTHORIZED_RESET", bad, t, reason));
+    assert(!sup.requestAuthorizedRestart("BAD_KEY", pf, t, reason));
+    assert(sup.requestAuthorizedRestart("AGROADAS_AUTHORIZED_RESET", pf, t, reason));
+    std::cout << "[PASS] testAllRestartPreflightRejectionsAndMcuWatchdog\n";
+}
+
 } // namespace
 
 int main() {
@@ -263,6 +377,8 @@ int main() {
     testFollowMeActivationDistanceAndTargetLoss();
     testCoveragePlannerAllThreeTasksAndScaleCheck();
     testProtocolRoundTripAndChecksum();
+    testStopOverridesEveryTaskAndBlocksAutoRestart();
+    testAllRestartPreflightRejectionsAndMcuWatchdog();
     std::cout << "\nALL C++ CORE & SAFETY TESTS PASSED.\n";
     return 0;
 }

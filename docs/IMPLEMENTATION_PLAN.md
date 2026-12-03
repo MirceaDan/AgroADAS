@@ -145,3 +145,24 @@ AgroADAS/
 6. Simulated end-to-end demonstration executes task selection, plowing/mowing/snow coverage planning, Follow Me, and high-priority STOP handling.
 7. `android/` provides a complete Android 10+ (`minSdk 29`) Gradle project with simulated backend, map & boundary drawing, telemetry, and STOP controls, with build status honestly reported.
 8. Documentation and root `README.md` clearly distinguish implemented, unit-tested, simulated, and hardware-validated features.
+
+---
+
+## 6. Verification Sprint Results & Dataset Readiness Audit
+
+### 6.1 Dataset Readiness Audit
+
+| Module | Existing Repo Data | Can Train Today? | Additional Data Required |
+|---|---|---|---|
+| Terrain Segmentation (`train/` + `perception/terrain_segmentation/`) | 1 RGB image + 1 mask (`datasets/train/`, `datasets/sample/`) | **No** (1 image, no `val/` or `test/` split) | >= 500–2,000 labeled frames across soil (`unplowed`/`plowed`), grass (`lawn_uncut`/`lawn_cut`), snow, and obstacles in daylight + IR. |
+| Person Detection (`perception/person_tracking/`) | None | **No** (use pretrained COCO person model) | Pretrained ONNX/Hailo YOLOv8n/MobileNet-SSD weights + garden/IR validation clips. |
+| Hand Gesture (`perception/hand_gesture/`) | None | **No** | Pretrained hand-landmark/gesture weights (e.g. HaGRID) + outdoor/gloved `FOLLOW_ACTIVATE` & `OPEN_PALM_STOP` clips. |
+| Spoken STOP (`perception/voice_stop/`) | None | **No** | Pretrained 16 kHz KWS model (e.g. Speech Commands `"stop"`) + mower/motor background-noise augmentation. |
+| Monocular Depth (`perception/depth_estimation/`) | None | **No** | Pretrained monocular depth ONNX (e.g. Depth-Anything-V2-Small) + calibrated metric validation sequences. |
+
+### 6.2 Proposed Smallest Next Implementation Sprint
+
+**Sprint N+1 — Provision Real Pretrained ONNX Weights & Real-Sequence Recording Pipeline:**
+1. Install `onnxruntime` on dev host / Raspberry Pi 5 and deploy a single real pretrained **spoken `"STOP"` KWS ONNX model** + **pretrained COCO person detector ONNX model** into `perception/voice_stop/` and `perception/person_tracking/`.
+2. Record a short calibrated wide-angle video + wheel-odometry/IMU sequence (30–60 s) using `scripts/capture.py` (extended with timestamps) to validate `mapping/evaluate_sequence.py` on real-world frames.
+3. Build and run `./gradlew testDebugUnitTest assembleDebug` on a host with JDK 17 + Android SDK 34 to produce and verify `app-debug.apk`.

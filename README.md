@@ -41,12 +41,16 @@ cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on
 
 Android Debug APK build instructions are in [`android/README.md`](android/README.md).
 
-## Verification Status
+## Verification Status Classification
 
-| Feature | Status | Notes |
+| Feature | Classification | Evidence / Notes |
 |---|---|---|
-| C++17 Core, Safety Supervisor, Follow Me, Coverage Planner, Protocol, MCU Watchdog | **Implemented & Unit-Tested** | Verified via `make test-cpp` and `make demo`. |
-| Mapping (Calibration, VO, Metric vs Relative Scale, Replay) & Perception Interfaces | **Implemented & Tested (Replay/Unit)** | Verified via `make test-py` (including real AgroADAS sample mask). |
-| Neural Perception Weights (Person, Gesture, Voice STOP, Depth, Terrain) | **Not Trained / Missing Weights** | Interfaces & training check CLI provided; stubs report `MISSING_WEIGHTS` honestly. |
-| Android 10+ App (`android/`) | **Implemented, APK Not Built Here** | Android SDK & Gradle are not installed on this host. |
-| Physical Robot / Raspberry Pi 5 / Hardware E-STOP | **Not Hardware-Validated** | Software-level safety & simulated tests only; not safety-certified. |
+| C++17 Core (`WorldModel`, `SafetySupervisor`, `TaskManager`, `FollowMeController`, `CoveragePlanner`, `protocol`) | **Implemented and tested with unit tests** | `make clean && make test-cpp` (7/7 suites pass, zero warnings). |
+| High-Priority STOP State Machine (Gesture/Voice/Android/HW E-STOP, Watchdogs, Latching, Preflight Restart) | **Implemented and tested with unit tests** + **Tested in simulation** | Verified in `tests/cpp/test_core.cpp` and `simulation/sim_demo.cpp` using simulated/replayed triggers (NOT real-world recognition). |
+| MCU Watchdog & Hardware E-STOP Safety Logic (`firmware/mcu_interface.hpp`) | **Implemented and tested with unit tests** | Unit-tested in `tests/cpp/test_core.cpp`; not flashed to physical MCU. |
+| Wide-Angle Calibration, Monocular VO, Scale Fusion, Replay (`mapping/`) | **Implemented and tested with unit tests** + **Tested in simulation** | `python3 -m mapping.evaluate_sequence` & `make test-py` (8/8 pass) on calibrated 3D synthetic sequence; relative vs metric kept separate. |
+| Terrain Boundary-to-Waypoint Operator $\Phi(B)$ (`perception/terrain_segmentation/`) | **Validated against recorded real-world data** | Executed on real sample mask `datasets/sample/20231229_131009_mask.png` via CLI and `pytest`. |
+| Classical Perception Baselines (`ClassicalMotionPersonDetector`, `GroundPlaneDepthBaseline`, `TraversabilityEstimator`) | **Implemented and tested with unit tests** | Executed on real sample image `datasets/sample/20231229_131009.png` and synthetic tests; classical heuristics only. |
+| Neural Perception Models (Person ONNX, Gesture ONNX, Voice STOP ONNX, Depth ONNX, `AgriBoundaryNet` TorchScript) | **Stubbed or missing** | Loaders, preprocessing, and `MissingWeightsError`/`UnsupportedHardwareError` tested; no trained/pretrained weights or `onnxruntime`/`torchvision` on host. |
+| Android 10+ Application (`android/`) | **Stubbed or missing** *(uncompiled on this host)* | Full Kotlin + Gradle (`minSdk 29`) source and JUnit tests written; missing `javac`, `gradle`, and Android SDK 34 on host prevent APK compilation. |
+| Existing `agroadas_inference/` (Pi LibTorch + libcamera) & Physical Robot / Hardware E-STOP | **Hardware-validated: None** *(not hardware-validated)* | No physical Raspberry Pi 5, camera, MCU, or actuator tests run; not safety-certified. |

@@ -8,35 +8,49 @@ import cv2
 import numpy as np
 
 from mapping.camera_model import WideAngleCameraModel
+from mapping.evaluate_sequence import run_evaluation
 from mapping.replay import MappingReplayPipeline, ReplayFrame
 from mapping.scale_estimator import MotionMeasurement, ScaleMode
 from perception.common.types import (
     BBox2D,
     HandGestureEvent,
     HandGestureType,
+    MissingWeightsError,
+    ModelBackendKind,
     ModelWeightStatus,
     PersonDetection,
+    UnsupportedHardwareError,
     VoiceCommandType,
+    preprocess_image_nchw,
 )
-from perception.depth_estimation.depth_estimator import GroundPlaneDepthBaseline
+from perception.depth_estimation.depth_estimator import (
+    GroundPlaneDepthBaseline,
+    OnnxDepthEstimator,
+)
 from perception.hand_gesture.gesture_recognizer import (
+    OnnxHandGestureRecognizer,
     ReplayGestureRecognizer,
     UnweightedGestureRecognizerStub,
 )
 from perception.obstacle_traversability.traversability import TraversabilityEstimator
 from perception.person_tracking.tracker import (
+    ClassicalMotionPersonDetector,
+    OnnxPersonDetector,
     PersistentPersonTracker,
     UnweightedPersonDetectorStub,
 )
 from perception.terrain_segmentation.segmenter import (
     TerrainClass,
     TerrainSegmentationOutput,
+    TorchScriptTerrainSegmenter,
     UnweightedTerrainSegmenterStub,
     extract_boundary_waypoints,
 )
 from perception.voice_stop.keyword_spotter import (
+    OnnxVoiceStopDetector,
     ReplayVoiceStopDetector,
     UnweightedVoiceStopStub,
+    compute_log_spectrum_features,
 )
 
 
@@ -153,3 +167,48 @@ def test_depth_uncertainty_and_traversability_obstacles():
     trav = TraversabilityEstimator().evaluate(seg_out, depth_out, timestamp_ms=3000)
     assert len(trav.obstacles) == 1
     assert trav.min_clearance_m < 4.0
+
+
+def test_perception_missing_weights_and_unsupported_hardware_errors(tmp_path):
+    import pytest
+
+    missing = tmp_path / "nonexistent.onnx"
+    for cls in (OnnxPersonDetector, OnnxHandGestureRecognizer, OnnxVoiceStopDetector, OnnxDepthEstimator, TorchScriptTerrainSegmenter):
+        with pytest.raises(MissingWeightsError):
+            cls(missing)
+
+    # Create a dummy existing file to trigger UnsupportedHardwareError (missing runtime or unsupported device)
+    dummy = tmp_path / "dummy.onnx"
+    dummy.write_bytes(b"not-a-real-model")
+    for cls in (OnnxPersonDetector, OnnxHandGestureRecognizer, OnnxVoiceStopDetector, OnnxDepthEstimator, TorchScriptTerrainSegmenter):
+        with pytest.raises(UnsupportedHardwareError):
+            cls(dummy, device="hailo")
+
+    # Preprocessing & classical motion baseline verification
+    img = np.zeros((240, 320, 3), dtype=np.uint8)
+    tensor = preprocess_image_nchw(img, 64, 48)
+    assert tensor.shape == (1, 3, 48, 64) and tensor.dtype == np.float32
+
+    feats = compute_log_spectrum_features(np.zeros(16000, dtype=np.float32), 16000)
+    assert feats.ndim == 2 and feats.shape[1] == 257
+
+    motion_det = ClassicalMotionPersonDetector(min_area_px=500)
+    assert motion_det.backend_kind == ModelBackendKind.CLASSICAL_ALGORITHM
+    assert motion_det.detect(img) == []
+    img2 = img.copy()
+    cv2.rectangle(img2, (100, 40), (140, 160), (255, 255, 255), -1)
+    dets = motion_det.detect(img2)
+    assert len(dets) == 1
+
+
+def test_mapping_recorded_sequence_evaluation():
+    report = run_evaluation()
+    assert report.undistortion_reproj_error_px < 0.5
+    assert report.tracking_failure_handled is True
+    assert report.degenerate_zero_motion_finite is True
+    assert report.relative_scale_mode == ScaleMode.RELATIVE.value
+    assert report.relative_scale_uncertainty == 1.0
+    assert report.metric_scale_mode == ScaleMode.METRIC.value
+    assert report.metric_ate_rmse_m < 0.05
+    assert report.metric_final_drift_m < 0.05
+    assert report.sparse_landmarks_reconstructed > 0

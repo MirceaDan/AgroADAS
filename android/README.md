@@ -10,20 +10,25 @@ Standalone Android application targeting **Android 10 (API 29)** and above (`min
 - Task selector (`FOLLOW_ME`, `PLOWING`, `MOWING`, `SNOW_REMOVAL`) with Start, Pause, Cancel, Clear Area, Authorized Restart, and prominent **IMMEDIATE STOP** controls.
 - Built-in `SimulatedRobotBackend` implementing the `v1.0` protocol state machine before physical robot hardware exists.
 
-## Building a Debug APK
+## Building a Debug APK & Running Unit Tests
 
 Prerequisites:
-- JDK 17+
-- Android SDK (Platform 34, Build-Tools 34.0.0) with `ANDROID_HOME` set
-- Gradle 8.6+ (or generate Gradle wrapper with `gradle wrapper`)
+- JDK 17+ (full JDK with `javac`, not JRE-only)
+- Android SDK (`platforms;android-34`, `build-tools;34.0.0`) with `ANDROID_HOME` set
+- Gradle 8.6+ (wrapper properties pinned in `gradle/wrapper/gradle-wrapper.properties`)
 
 ```bash
 cd android
-gradle assembleDebug
-# Output APK:
-# android/app/build/outputs/apk/debug/app-debug.apk
+gradle wrapper --gradle-version 8.6   # generates gradlew + gradle-wrapper.jar once
+./gradlew testDebugUnitTest           # runs SimulatedRobotBackendTest
+./gradlew assembleDebug               # builds android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-## Build Verification Status
+## Build Verification Status (Exact Missing Host Dependencies)
 
-**Not yet compiled into an APK in this development environment** because neither Gradle nor the Android SDK (`ANDROID_HOME`) is installed on this host. Do not assume installability until `gradle assembleDebug` succeeds on a machine with Android SDK 34 installed.
+**Not compiled into an APK on this host.** Verified missing dependencies during sprint audit:
+1. `javac` (JDK compiler — only OpenJDK 21 JRE `java` is installed)
+2. `gradle` / `gradlew` wrapper JAR
+3. Android SDK (`ANDROID_HOME` unset; `platforms;android-34` and `build-tools;34.0.0` not installed)
+
+Do not assume APK installability until `./gradlew assembleDebug` succeeds on a machine with the above SDK installed.

@@ -74,12 +74,14 @@ void SafetySupervisor::evaluateWatchdogs(TimestampMs now_ms,
         return;
     }
 
-    if (last_mcu_ms > 0 && (now_ms - last_mcu_ms) > config_.mcu_timeout_ms) {
+    const bool mcu_expired = (last_mcu_ms <= 0 && motion_requested) ||
+                             (last_mcu_ms > 0 && (now_ms - last_mcu_ms) > config_.mcu_timeout_ms);
+    if (mcu_expired) {
         status_.fault_active = true;
         status_.active_fault = FaultCode::MCU_TIMEOUT;
         status_.stop_latched = true;
         status_.last_stop_source = StopSource::SAFETY_WATCHDOG;
-        status_.detail = "Microcontroller heartbeat timeout";
+        status_.detail = "Microcontroller heartbeat missing or timed out";
         return;
     }
 

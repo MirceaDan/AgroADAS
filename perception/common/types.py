@@ -4,13 +4,60 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+
+class MissingWeightsError(FileNotFoundError):
+    """Raised when a neural perception backend is invoked without required weight files."""
+
+
+class UnsupportedHardwareError(RuntimeError):
+    """Raised when a requested runtime or hardware accelerator (e.g. CUDA, Hailo) is unavailable."""
+
+
+class ModelBackendKind(str, Enum):
+    CLASSICAL_ALGORITHM = "CLASSICAL_ALGORITHM"
+    PRETRAINED_NEURAL = "PRETRAINED_NEURAL"
+    PROJECT_TRAINED_NEURAL = "PROJECT_TRAINED_NEURAL"
+    STUB_MISSING_WEIGHTS = "STUB_MISSING_WEIGHTS"
 
 
 class ModelWeightStatus(str, Enum):
     PRETRAINED_VERIFIED = "PRETRAINED_VERIFIED"
     MISSING_WEIGHTS = "MISSING_WEIGHTS"
     CLASSICAL_HEURISTIC = "CLASSICAL_HEURISTIC"
+
+
+def preprocess_image_nchw(
+    frame_bgr: np.ndarray,
+    width: int,
+    height: int,
+    mean: Tuple[float, float, float] = (0.485, 0.456, 0.406),
+    std: Tuple[float, float, float] = (0.229, 0.224, 0.225),
+) -> np.ndarray:
+    """Shared deterministic BGR->RGB resize, normalize, NCHW float32 preprocessing."""
+    if frame_bgr is None or frame_bgr.size == 0:
+        raise ValueError("Input frame is empty")
+    resized = cv2.resize(frame_bgr, (width, height), interpolation=cv2.INTER_LINEAR)
+    rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    m = np.array(mean, dtype=np.float32).reshape(1, 1, 3)
+    s = np.array(std, dtype=np.float32).reshape(1, 1, 3)
+    norm = (rgb - m) / s
+    return np.ascontiguousarray(norm.transpose(2, 0, 1)[None, :, :, :], dtype=np.float32)
+
+
+def validate_model_file(model_path: Optional[Path], model_label: str) -> Path:
+    """Validate that a neural model artifact exists on disk before loading."""
+    if model_path is None or not Path(model_path).is_file():
+        raise MissingWeightsError(
+            f"{model_label}: required model weights not found at '{model_path}'. "
+            "No randomly initialized fallback is permitted."
+        )
+    return Path(model_path)
 
 
 @dataclass

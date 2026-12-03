@@ -16,10 +16,15 @@
 4. **Non-Zero Mechanical Stopping Time**
    - `IToolController` explicitly models `STOPPING` → `SAFE_STOPPED` spin-down/retraction latency. Authorized restart is rejected until the tool confirms `SAFE_STOPPED`.
 
-## 2. Known Limitations & Missing Assets
+## 2. Simulated/Replay Events vs. Real-World Recognition
 
-- **Untrained Neural Models**: No pretrained weights exist in this repository for person detection, hand gesture recognition, spoken `"STOP"` keyword spotting, monocular neural depth, or the existing `train/model.py` (`AgriBoundaryNet`) terrain segmenter. Unweighted stubs explicitly report `MISSING_WEIGHTS` and do not fabricate detections.
+- **STOP state machine tests (`tests/cpp/test_core.cpp`, `simulation/sim_demo.cpp`)** verify deterministic preemption, latching, watchdog expiry, non-zero tool spin-down, and preflight-gated restart using **injected/replayed** gesture and voice STOP events.
+- **Replay tests do NOT prove real-world audio or visual recognition accuracy.** Real-world gesture STOP and spoken STOP performance cannot be claimed until pretrained/trained models are deployed and evaluated on recorded real-world outdoor audio (with motor/blade noise) and wide-angle RGB/IR video.
+
+## 3. Known Limitations & Missing Assets
+
+- **Untrained / Missing Neural Models**: No pretrained weights exist in this repository for person detection, hand gesture recognition, spoken `"STOP"` keyword spotting, monocular neural depth, or the existing `train/model.py` (`AgriBoundaryNet`) terrain segmenter. Neural loaders raise `MissingWeightsError` or `UnsupportedHardwareError`; stubs explicitly report `STUB_MISSING_WEIGHTS` / `MISSING_WEIGHTS`.
 - **Minimal Dataset**: `datasets/train/` contains only 1 sample image/mask; `val/` and `test/` splits are absent.
-- **Monocular Scale Ambiguity**: Pure monocular VO produces `RELATIVE` pose only; metric coverage tasks require wheel odometry/IMU scale fusion (`METRIC`).
-- **Android APK Build**: Gradle and Android SDK 34 are not installed on the current development host, so APK assembly has not been executed here.
+- **Monocular Scale Ambiguity**: Pure monocular VO (`mapping/evaluate_sequence.py`) empirically exhibits unscaled/sign-ambiguous `RELATIVE` displacement (`scale_uncertainty = 1.0`). Metric coverage tasks require wheel odometry/IMU scale fusion (`METRIC`).
+- **Android APK Build**: `javac` (full JDK), `gradle`, and Android SDK 34 (`ANDROID_HOME`) are not installed on this host, so APK assembly and Android unit tests have not been executed here.
 - **Hardware Validation**: No physical Raspberry Pi 5, camera, microcontroller, or actuator tests have been executed.
