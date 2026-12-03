@@ -8,8 +8,8 @@ import numpy as np
 
 time.sleep(5)
 
-def is_daylight(frame_path):
-    gray = cv2.imread(frame_path, cv2.IMREAD_GRAYSCALE)
+def is_daylight(frame):
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     median = np.median(gray)
     return median > 20, median
 
@@ -49,18 +49,29 @@ try:
         os.makedirs(NEW_SAVE_DIR, exist_ok=True)
         filename = os.path.join(NEW_SAVE_DIR, f"capture_{timestamp}.jpg")
         
-        # Capturează imagine
-        picam2.capture_file(filename)
-        print(f"Salvat: {filename}")
-        
-        # Așteaptă 1 secundă
-        #time.sleep(1)
+        # Capturează imagine în memorie (RGB888 => ordine BGR, compatibil cu OpenCV)
+        frame = picam2.capture_array("main")
 
-        [daylight, avg] = is_daylight(filename)
+        [daylight, avg] = is_daylight(frame)
         print(f"Daylight: {daylight} avg pixel density {avg}")
 
+        if daylight:
+            ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            if not ok:
+                print("Encoding failed, skipping frame")
+                continue
+            # Scriem complet pe disc într-un fișier temporar, apoi redenumim atomic,
+            # astfel încât să nu existe niciodată un JPEG trunchiat (linie gri jos)
+            tmp = filename + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(buf.tobytes())
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, filename)
+            print(f"Salvat: {filename}")
+            time.sleep(1)
+
         if not daylight:
-            os.remove(filename)
             print("Low light detected, sleeping for 10 secs...")
             time.sleep(10)
 
