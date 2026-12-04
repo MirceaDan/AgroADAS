@@ -1,0 +1,9 @@
+# Pinned Python dependencies for AgroADAS perception, mapping, training, and tests
+# PyTorch + TorchVision (CUDA 12.8 for RTX 5080 sm_120) are installed from the cu128 wheel index in Dockerfile
+numpy==2.2.6
+opencv-python-headless==4.11.0.86
+pytest==8.3.5
+scipy==1.15.2
+matplotlib==3.10.1
+tqdm==4.67.1
+onnxruntime-gpu==1.22.0

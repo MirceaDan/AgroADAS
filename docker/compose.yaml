@@ -1,0 +1,36 @@
+services:
+  agroadas-dev:
+    image: agroadas-dev:cuda12.8-ubuntu24.04
+    container_name: agroadas-dev
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      network: host
+      args:
+        USER_UID: ${HOST_UID:-1000}
+        USER_GID: ${HOST_GID:-1000}
+    working_dir: /workspace
+    stdin_open: true
+    tty: true
+    # Non-privileged container; Docker socket is intentionally NOT mounted
+    privileged: false
+    # Explicit NVIDIA Container Toolkit GPU passthrough (no hard-coded GPU index)
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    environment:
+      - TERM=xterm-256color
+    volumes:
+      - ..:/workspace
+      - agroadas_gradle_cache:/home/agroadas/.gradle
+      - agroadas_android_home:/home/agroadas/.android
+      - agroadas_torch_cache:/home/agroadas/.cache/torch
+
+volumes:
+  agroadas_gradle_cache:
+  agroadas_android_home:
+  agroadas_torch_cache:
