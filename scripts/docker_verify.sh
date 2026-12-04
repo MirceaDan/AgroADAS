@@ -65,7 +65,12 @@ if [[ -n "${PROXY_URL}" ]]; then
     P_HOST="${PROXY_HP%:*}"
     P_PORT="${PROXY_HP##*:}"
     if [[ -n "${P_HOST}" && -n "${P_PORT}" && "${P_HOST}" != "${P_PORT}" ]]; then
-        RUN_FLAGS+=(-e "GRADLE_OPTS=-Dhttp.proxyHost=${P_HOST} -Dhttp.proxyPort=${P_PORT} -Dhttps.proxyHost=${P_HOST} -Dhttps.proxyPort=${P_PORT}")
+        G_OPTS="-Dhttp.proxyHost=${P_HOST} -Dhttp.proxyPort=${P_PORT} -Dhttps.proxyHost=${P_HOST} -Dhttps.proxyPort=${P_PORT}"
+        if [[ -r "/etc/ssl/certs/java/cacerts" ]]; then
+            RUN_FLAGS+=(-v "/etc/ssl/certs/java/cacerts:/tmp/host-java-cacerts:ro")
+            G_OPTS="${G_OPTS} -Djavax.net.ssl.trustStore=/tmp/host-java-cacerts"
+        fi
+        RUN_FLAGS+=(-e "GRADLE_OPTS=${G_OPTS}")
     fi
 fi
 

@@ -53,8 +53,8 @@ gradlew.bat testDebugUnitTest testReleaseUnitTest assembleDebug assembleRelease 
 
 | Deliverable | Size | Package / SDK | Signing Status |
 |---|---|---|---|
-| `android/apk/AgroADAS-debug.apk` | `11,704,992` bytes | `com.agroadas.controller` v`1.0.0` (`minSdk 29`, `targetSdk 34`) | **Debug-signed** (`CN=Android Debug`) |
-| `android/apk/AgroADAS-release.apk` | `9,875,151` bytes | `com.agroadas.controller` v`1.0.0` (`minSdk 29`, `targetSdk 34`) | **Debug-signed for local testing** (`CN=Android Debug`, **NOT production-signed**) |
+| `android/apk/AgroADAS-debug.apk` | `11,620,004` bytes | `com.agroadas.controller` v`1.0.0` (`minSdk 29`, `targetSdk 34`) | **Debug-signed** (`CN=Android Debug`, built inside `agroadas-dev:cuda12.8-ubuntu24.04`) |
+| `android/apk/AgroADAS-release.apk` | `9,875,151` bytes | `com.agroadas.controller` v`1.0.0` (`minSdk 29`, `targetSdk 34`) | **Debug-signed for local testing** (`CN=Android Debug`, **NOT production-signed**, built inside `agroadas-dev:cuda12.8-ubuntu24.04`) |
 
 ### Production Release Signing
 
