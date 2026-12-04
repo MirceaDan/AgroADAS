@@ -1,7 +1,8 @@
-<img width="1280" height="719" alt="1783710118904" src="https://github.com/user-attachments/assets/8dd0e4d9-7ae1-46ce-9847-c1ffdbe09255" />
 # AgroADAS — Autonomous Garden Tractor Platform
 
 AgroADAS is an autonomous agricultural / garden tractor software stack combining a C++ safety-supervised robot core (for Raspberry Pi), a Python perception/mapping/RSSI-ranging suite, an Android controller application, and a Docker-based CUDA/Android build & verification environment.
+
+> **Branding Notice**: AgroADAS is an independent project and is not an official Bosch product.
 
 ---
 
@@ -13,18 +14,19 @@ AgroADAS is an autonomous agricultural / garden tractor software stack combining
 - Automatic graceful fallback to a 2D vector canvas (`TractorFallbackView`) if OpenGL ES or asset loading fails.
 - Concise top-level status (connection, Simulation vs TCP server, battery, current task, robot state, active mission progress), navigation bar (`Home`, `Map`, `Camera`, `Tasks`, `Settings`), and persistent `Start` / `Pause` / `Cancel` / **`IMMEDIATE STOP`** controls that are never hidden behind the 3D view.
 
-### 2. Google Maps SDK Work-Area Selection (Android)
+### 2. Google Maps SDK Satellite View & Work-Area Selection (Android)
 - Integrates the official **Google Maps SDK for Android** (`com.google.android.gms:play-services-maps:18.2.0`) and **Fused Location Provider** (`play-services-location:21.3.0`).
-- Requests runtime location permission (`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`) when opening the Map tab, centers on GPS when granted, and supports pinch-to-zoom, panning, and recentering.
-- **Explicit Work-Area Drawing Workflow**:
+- Supports switching between **Satellite** (default) and **Standard** map layers, native pinch-to-zoom/panning, and recentering on phone GPS.
+- Requests runtime location permission (`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`), displays live GPS accuracy (warning when > 15 m), and handles denied permissions gracefully.
+- **Explicit Work-Area Drawing & Persistence Workflow**:
   1. Open the **Map** section and grant location permission (or pan manually if denied).
-  2. Navigate to the target garden or field.
+  2. Switch between **Satellite** / **Standard** view and navigate to the target garden or field.
   3. Tap **Select Area** to enable explicit drawing mode (prevents accidental map panning while drawing).
   4. Trace or tap the boundary; screen touch points are converted to WGS84 `GeoPoint` coordinates via `GoogleMap.projection.fromScreenLocation(...)`.
-  5. View live polygon rendering and approximate geodesic area in **m²** (`GeoAreaCalculator`).
+  5. Live polygon rendering, validation (rejecting degenerate and self-intersecting polygons), and geodesic area in **m²** or **hectares** (`GeoAreaCalculator`).
   6. Use **Undo** or **Clear** to edit/redraw; zooming and panning preserve the geographic polygon.
-  7. Tap **Confirm**, then press **Start** to generate and visualize the planned coverage route and robot marker movement.
-- **Offline / Missing-Key Resilience**: If no Google Maps API key is configured, Play Services is unavailable, or map loading fails, the app automatically falls back to the local metric grid (`RobotMapView`). Robot control and local TCP communication never depend on Google Maps.
+  7. Tap **Confirm** to persist the geographic polygon to `filesDir/agroadas/work_area.json` and transform it into the robot's local metric planning frame, then press **Start** to visualize the planned coverage route and simulated robot approach/trajectory.
+- **Offline / Missing-Key Resilience**: If no Google Maps API key is configured, Play Services is unavailable, or map loading fails, the app displays an unmistakable offline local-grid fallback (`RobotMapView`) with actionable diagnostics. Robot control and local TCP communication never depend on Google Maps.
 
 #### Google Maps API & Google Cloud Setup
 Do **not** hardcode API keys or commit secrets. Provide your key locally using one of:
@@ -40,13 +42,13 @@ Required Google Cloud Console configuration:
    - **SHA-1 certificate fingerprint**: add the SHA-1 of your debug keystore (for development) and your release signing keystore (for production).
    - **API restriction**: restrict key strictly to *Maps SDK for Android*.
 
-### 3. Raspberry Pi Image Capture & Retrieval (`capture.py`)
-- Reuses the existing Raspberry Pi camera script at `scripts/capture.py` (invoked with `--once --no-startup-delay --skip-daylight-check --output-dir <dir>`).
-- **Android**: Press **Capture Image** in the **Camera** section (or the Home shortcut). The app verifies TCP connection, prevents duplicate in-flight captures, tracks distinct states (`REQUEST_ACCEPTED` → `IN_PROGRESS` → `CAPTURE_SUCCEEDED` → `IMAGE_RETRIEVED` or `CAPTURE_FAILED`), and displays the retrieved image or error details. In `SIMULATED` mode, it honestly reports that TCP connection to the Raspberry Pi is required and never fabricates images.
+### 3. Raspberry Pi Video Recording (`capture.py` + TCP Server)
+- Reuses and extends `scripts/capture.py` with `--record-video` (Picamera2 `H264Encoder`, saving unique timestamped `.mp4`/`.h264` files into `<repo_root>/data/captures/` by default, with clean `SIGTERM`/`SIGINT` stop & flush and non-zero file verification). Single-image `--once` mode and continuous capture mode remain intact.
+- **Android (`Camera` tab)**: Shows **Record** when idle, **Stop Recording** + live `REC MM:SS` elapsed timer while recording, and explicit saved-file confirmation (`Storage: Raspberry Pi`, filename, remote path, duration, size) when stopped. Clearly distinguishes remote Raspberry Pi files from local phone files, reports disconnection/failure honestly, and notes that live camera preview streaming is not yet implemented (no fake preview).
 - **Raspberry Pi C++ TCP Server (`core/src/tcp_server.cpp`)**:
-  - Validates `CAPTURE_IMAGE` (`request_id`) and executes `capture.py` asynchronously via `fork()` + `execvp()` (no shell interpolation, fixed configured script path, single in-flight job guard, configurable timeout) so 10 Hz telemetry and `STOP` safety latching are never blocked.
-  - Emits `ack` (`ACCEPTED`/`REJECTED`) followed by `capture_result` (`SUCCEEDED`/`FAILED`/`TIMEOUT`, `image_path`, `exit_code`).
-  - Supports `FETCH_IMAGE` (`request_id`) to retrieve previously captured files tracked in a bounded in-memory registry (no arbitrary path access; 4 MiB limit; base64-encoded `image_data` response).
+  - Handles `START_RECORDING` and `STOP_RECORDING` asynchronously via `fork()` + `execvp()` (no shell interpolation, single active recording guard, `SIGTERM` + `SIGKILL` cleanup on stop or server shutdown) without blocking 10 Hz telemetry or high-priority `STOP`.
+  - Verifies on disk that the recorded video file exists and is non-empty before emitting `recording_result` (`RECORDING_SAVED` vs `RECORDING_FAILED`, `storage_location: "raspberry_pi"`).
+  - Still supports `CAPTURE_IMAGE` / `FETCH_IMAGE` for backward compatibility.
   - Full wire specification: see [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
 ### 4. Experimental RSSI-Based Wi-Fi Distance Estimation

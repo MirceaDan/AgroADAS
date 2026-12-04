@@ -24,7 +24,7 @@ void printUsage(const char* prog) {
         << "  --tool <type>        Simulated attached tool: mower | plow | snow_plow (default: mower)\n"
         << "  --comms-timeout <ms> Comms watchdog timeout in ms (default: 2000)\n"
         << "  --capture-script <p> Path to capture.py script (default: scripts/capture.py)\n"
-        << "  --capture-dir <dir>  Output directory for captured images (default: images)\n"
+        << "  --capture-dir <dir>  Output directory for captured images/videos (default: data/captures)\n"
         << "  --capture-timeout-ms <ms> Capture subprocess timeout in ms (default: 15000)\n"
         << "  --no-require-comms   Disable comms loss watchdog (for headless local debugging)\n"
         << "  --help               Show this message\n";

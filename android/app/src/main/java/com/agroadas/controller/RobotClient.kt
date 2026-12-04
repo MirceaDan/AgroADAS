@@ -9,6 +9,9 @@ interface RobotClient {
     fun currentTelemetry(): TelemetrySnapshot
     fun currentCaptureState(): CaptureState
     fun requestImageCapture(): CaptureState
+    fun currentRecordingState(): RecordingState
+    fun startVideoRecording(): RecordingState
+    fun stopVideoRecording(): RecordingState
     fun startFollowMe()
     fun startCoverage(task: String, workArea: List<Point2D>)
     fun pause()
@@ -41,8 +44,10 @@ class SimulatedRobotBackend : RobotClient {
         ObstacleDto(7.5f, 6.2f, 0.45f)
     )
     private var route: List<Point2D> = emptyList()
+    private val trajectory = mutableListOf<Point2D>()
     private var wpIndex: Int = 0
     private var captureState: CaptureState = CaptureState()
+    private var recordingState: RecordingState = RecordingState()
 
     override fun currentCaptureState(): CaptureState = captureState
 
@@ -54,6 +59,27 @@ class SimulatedRobotBackend : RobotClient {
             updatedAtMs = System.currentTimeMillis()
         )
         return captureState
+    }
+
+    override fun currentRecordingState(): RecordingState = recordingState
+
+    override fun startVideoRecording(): RecordingState {
+        // Never fabricate a saved video file in simulated mode
+        recordingState = RecordingState(
+            status = RecordingStatus.FAILED,
+            errorMessage = "Video recording requires a TCP connection to the Raspberry Pi (currently in SIMULATED mode).",
+            updatedAtMs = System.currentTimeMillis()
+        )
+        return recordingState
+    }
+
+    override fun stopVideoRecording(): RecordingState {
+        recordingState = RecordingState(
+            status = RecordingStatus.FAILED,
+            errorMessage = "No active Raspberry Pi recording in SIMULATED mode.",
+            updatedAtMs = System.currentTimeMillis()
+        )
+        return recordingState
     }
 
     override fun currentTelemetry(): TelemetrySnapshot {
@@ -77,7 +103,8 @@ class SimulatedRobotBackend : RobotClient {
             mappedBoundaries = listOf(yardBoundary),
             obstacles = obstacles,
             plannedRoute = route,
-            completedWaypoints = wpIndex
+            completedWaypoints = wpIndex,
+            trajectory = trajectory.toList()
         )
     }
 
@@ -86,6 +113,8 @@ class SimulatedRobotBackend : RobotClient {
         task = "FOLLOW_ME"
         state = "ACTIVE"
         route = emptyList()
+        trajectory.clear()
+        trajectory.add(Point2D(x, y))
         wpIndex = 0
     }
 
@@ -94,10 +123,16 @@ class SimulatedRobotBackend : RobotClient {
         val poly = if (workArea.size >= 3) workArea else listOf(
             Point2D(1f, 1f), Point2D(6f, 1f), Point2D(6f, 5f), Point2D(1f, 5f)
         )
-        val minX = poly.minOf { it.x } + 0.3f
-        val maxX = poly.maxOf { it.x } - 0.3f
-        val minY = poly.minOf { it.y } + 0.3f
-        val maxY = poly.maxOf { it.y } - 0.3f
+        val rawMinX = poly.minOf { it.x }
+        val rawMaxX = poly.maxOf { it.x }
+        val rawMinY = poly.minOf { it.y }
+        val rawMaxY = poly.maxOf { it.y }
+        val marginX = ((rawMaxX - rawMinX) * 0.08f).coerceIn(0.1f, 0.35f)
+        val marginY = ((rawMaxY - rawMinY) * 0.08f).coerceIn(0.1f, 0.35f)
+        val minX = rawMinX + marginX
+        val maxX = (rawMaxX - marginX).coerceAtLeast(minX + 0.2f)
+        val minY = rawMinY + marginY
+        val maxY = (rawMaxY - marginY).coerceAtLeast(minY + 0.2f)
         val step = when (task) {
             "PLOWING" -> 0.5f
             "MOWING" -> 0.6f
@@ -107,7 +142,7 @@ class SimulatedRobotBackend : RobotClient {
         val pts = mutableListOf<Point2D>()
         var yCur = minY
         var pass = 0
-        while (yCur <= maxY) {
+        while (yCur <= maxY && pts.size < 400) {
             if (pass % 2 == 0) {
                 pts.add(Point2D(minX, yCur))
                 pts.add(Point2D(maxX, yCur))
@@ -118,9 +153,21 @@ class SimulatedRobotBackend : RobotClient {
             yCur += step
             pass++
         }
+        if (pts.isEmpty()) {
+            pts.add(Point2D(minX, minY))
+            pts.add(Point2D(maxX, maxY))
+        }
+        // Position simulated robot nearby if far away so approach to work area is clearly visible
+        val firstWp = pts.first()
+        if (hypot(firstWp.x - x, firstWp.y - y) > 40f) {
+            x = firstWp.x - 4.0f
+            y = firstWp.y - 3.0f
+        }
         this.task = task
         this.state = "ACTIVE"
         this.route = pts
+        this.trajectory.clear()
+        this.trajectory.add(Point2D(x, y))
         this.wpIndex = 0
     }
 
@@ -131,6 +178,7 @@ class SimulatedRobotBackend : RobotClient {
     override fun cancel() {
         task = "NONE"
         route = emptyList()
+        trajectory.clear()
         wpIndex = 0
         if (!stopLatched && !faultActive) state = "IDLE"
     }
@@ -160,6 +208,7 @@ class SimulatedRobotBackend : RobotClient {
         if (task == "FOLLOW_ME") {
             x = (x + 0.25f * dtSec).coerceAtMost(9.0f)
             yaw = 0.0f
+            appendTrajectoryPoint(x, y)
             return
         }
         if (wpIndex < route.size) {
@@ -172,9 +221,20 @@ class SimulatedRobotBackend : RobotClient {
                 if (wpIndex >= route.size) state = "COMPLETED"
             } else {
                 yaw = atan2(dy, dx)
-                val step = (0.8f * dtSec).coerceAtMost(dist)
+                val step = (1.1f * dtSec).coerceAtMost(dist)
                 x += cos(yaw) * step
                 y += sin(yaw) * step
+                appendTrajectoryPoint(x, y)
+            }
+        }
+    }
+
+    private fun appendTrajectoryPoint(px: Float, py: Float) {
+        val last = trajectory.lastOrNull()
+        if (last == null || hypot(px - last.x, py - last.y) >= 0.2f) {
+            trajectory.add(Point2D(px, py))
+            if (trajectory.size > 600) {
+                trajectory.removeAt(0)
             }
         }
     }

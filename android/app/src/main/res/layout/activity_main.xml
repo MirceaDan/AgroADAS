@@ -176,7 +176,7 @@
                         android:layout_height="40dp"
                         android:layout_weight="1"
                         android:backgroundTint="#2E5E46"
-                        android:text="Capture Image"
+                        android:text="Camera / Record"
                         android:textAllCaps="false"
                         android:textColor="#FFFFFF"
                         android:textSize="12sp" />
@@ -213,6 +213,17 @@
                 android:text="Map initializing..."
                 android:textColor="#CFD8DC"
                 android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/tvMapGpsLegend"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="#131C23"
+                android:paddingHorizontal="8dp"
+                android:paddingVertical="4dp"
+                android:text="Phone GPS: Waiting... | Area: Yellow/Green | Route: Blue | Trajectory: Bright Green"
+                android:textColor="#90A4AE"
+                android:textSize="11sp" />
 
             <FrameLayout
                 android:layout_width="match_parent"
@@ -308,12 +319,24 @@
                 android:orientation="horizontal">
 
                 <Button
-                    android:id="@+id/btnRecenterMap"
+                    android:id="@+id/btnToggleMapType"
                     android:layout_width="0dp"
                     android:layout_height="36dp"
                     android:layout_weight="1"
                     android:backgroundTint="#243442"
-                    android:text="Recenter GPS / Robot"
+                    android:text="View: Satellite"
+                    android:textAllCaps="false"
+                    android:textColor="#ECF2F6"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnRecenterMap"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#243442"
+                    android:text="Recenter GPS"
                     android:textAllCaps="false"
                     android:textColor="#ECF2F6"
                     android:textSize="11sp" />
@@ -322,7 +345,7 @@
                     android:id="@+id/btnToggleMapFallback"
                     android:layout_width="0dp"
                     android:layout_height="36dp"
-                    android:layout_marginStart="6dp"
+                    android:layout_marginStart="4dp"
                     android:layout_weight="1"
                     android:backgroundTint="#243442"
                     android:text="Use Local Grid"
@@ -332,7 +355,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- 3. CAMERA / IMAGE CAPTURE SECTION -->
+        <!-- 3. CAMERA / VIDEO RECORDING SECTION -->
         <LinearLayout
             android:id="@+id/sectionCamera"
             android:layout_width="match_parent"
@@ -345,75 +368,92 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Raspberry Pi Camera Capture (capture.py)"
+                android:text="Raspberry Pi Camera Recording (capture.py)"
                 android:textColor="#ECF2F6"
                 android:textSize="15sp"
                 android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/tvCaptureStatus"
+                android:id="@+id/tvRecordingStatus"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="Ready to capture from Raspberry Pi camera (capture.py)"
+                android:text="Ready to record video on Raspberry Pi (saved under data/captures/)."
                 android:textColor="#B0BEC5"
                 android:textSize="13sp" />
 
-            <ProgressBar
-                android:id="@+id/pbCaptureBusy"
-                style="?android:attr/progressBarStyleHorizontal"
-                android:layout_width="match_parent"
-                android:layout_height="6dp"
-                android:layout_marginTop="6dp"
-                android:indeterminate="true"
-                android:visibility="gone" />
-
-            <Button
-                android:id="@+id/btnCaptureImage"
-                android:layout_width="match_parent"
-                android:layout_height="46dp"
-                android:layout_marginTop="10dp"
-                android:backgroundTint="#2E6F4E"
-                android:text="Capture Image"
-                android:textAllCaps="false"
-                android:textColor="#FFFFFF"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
-            <FrameLayout
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_marginTop="10dp"
-                android:layout_weight="1"
-                android:background="#0B1014">
-
-                <ImageView
-                    android:id="@+id/ivCapturedImage"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:contentDescription="Captured image from Raspberry Pi"
-                    android:scaleType="fitCenter" />
-
-                <TextView
-                    android:id="@+id/tvNoImagePlaceholder"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="center"
-                    android:gravity="center"
-                    android:padding="16dp"
-                    android:text="No captured image retrieved yet.\nConnect via TCP and press Capture Image."
-                    android:textColor="#78909C"
-                    android:textSize="13sp" />
-            </FrameLayout>
-
-            <TextView
-                android:id="@+id/tvCaptureMeta"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="Path: —"
-                android:textColor="#90A4AE"
-                android:textSize="11sp" />
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tvRecordingTimer"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="#1E2B35"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="6dp"
+                    android:text="IDLE · 00:00"
+                    android:textColor="#CFD8DC"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <ProgressBar
+                    android:id="@+id/pbRecordingBusy"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="0dp"
+                    android:layout_height="6dp"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:indeterminate="true"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/btnRecordToggle"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="12dp"
+                android:backgroundTint="#2E6F4E"
+                android:text="Record"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginTop="12dp"
+                android:layout_weight="1"
+                android:background="#0B1014"
+                android:gravity="center"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:id="@+id/tvCameraPreviewNote"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:text="Live camera preview is not streamed over the current TCP telemetry link.\nPress Record to start continuous Picamera2 video recording on the Raspberry Pi."
+                    android:textColor="#90A4AE"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvRecordingMeta"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="#1A2630"
+                android:padding="10dp"
+                android:text="Storage: Raspberry Pi (remote — not stored on phone)\nLast Recording: —"
+                android:textColor="#CFD8DC"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <!-- 4. TASKS & DETAILED TELEMETRY SECTION -->

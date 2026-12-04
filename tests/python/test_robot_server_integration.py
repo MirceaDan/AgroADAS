@@ -430,3 +430,142 @@ def test_capture_image_success_retrieval_duplicate_safety_and_errors(tmp_path):
             client.close()
     finally:
         _stop_server(proc)
+
+
+def test_video_recording_start_stop_safety_and_failure_modes(tmp_path):
+    # 1. Mock recording script: waits for SIGTERM, writes non-empty mp4, prints RECORDING_PATH & DURATION
+    rec_script = tmp_path / "mock_record_ok.py"
+    rec_script.write_text(
+        "import argparse, os, signal, time\n"
+        "p = argparse.ArgumentParser()\n"
+        "p.add_argument('--record-video', action='store_true')\n"
+        "p.add_argument('--output-dir', default='.')\n"
+        "a = p.parse_args()\n"
+        "stop = {'v': False}\n"
+        "signal.signal(signal.SIGTERM, lambda s, f: stop.__setitem__('v', True))\n"
+        "os.makedirs(a.output_dir, exist_ok=True)\n"
+        "out = os.path.join(a.output_dir, 'recording_20261204_120000.mp4')\n"
+        "print(f'RECORDING_STARTED={out}', flush=True)\n"
+        "t0 = time.monotonic()\n"
+        "while not stop['v']:\n"
+        "    time.sleep(0.05)\n"
+        "with open(out, 'wb') as fh:\n"
+        "    fh.write(b'FAKE_MP4_STREAM_DATA_123456')\n"
+        "dur = max(0.05, time.monotonic() - t0)\n"
+        "print(f'RECORDING_PATH={out}', flush=True)\n"
+        "print(f'RECORDING_DURATION_S={dur:.2f}', flush=True)\n"
+    )
+    out_dir = tmp_path / "data" / "captures"
+
+    proc, port = _start_server(
+        [
+            "--comms-timeout",
+            "1500",
+            "--capture-script",
+            str(rec_script),
+            "--capture-dir",
+            str(out_dir),
+        ]
+    )
+    try:
+        client = SimulatedAndroidTcpClient("127.0.0.1", port)
+        try:
+            client.wait_for_telemetry(lambda m: m["protocol_version"] == "1.0")
+
+            # STOP_RECORDING when idle must fail cleanly
+            ack = client.send_and_expect_ack(
+                {"protocol_version": "1.0", "command": "STOP_RECORDING", "request_id": "rec-none", "timestamp_ms": 100}
+            )
+            assert ack["ok"] is False
+
+            # Start recording
+            ack = client.send_and_expect_ack(
+                {"protocol_version": "1.0", "command": "START_RECORDING", "request_id": "rec-001", "timestamp_ms": 110}
+            )
+            assert ack["ok"] is True
+            assert ack["status"] == "RECORDING_STARTED"
+            assert ack["request_id"] == "rec-001"
+
+            # Duplicate start rejected
+            dup_ack = client.send_and_expect_ack(
+                {"protocol_version": "1.0", "command": "START_RECORDING", "request_id": "rec-002", "timestamp_ms": 120}
+            )
+            assert dup_ack["ok"] is False
+            assert "already in progress" in dup_ack["error"].lower()
+
+            # Safety STOP still responds immediately while recording is active
+            stop_ack = client.send_and_expect_ack(
+                {"protocol_version": "1.0", "command": "STOP", "timestamp_ms": 130}
+            )
+            assert stop_ack["ok"] is True
+            tel = client.wait_for_telemetry(lambda m: m["safety"]["stop_latched"] is True)
+            assert tel["state"] == "STOPPED_LATCHED"
+
+            time.sleep(0.25)
+
+            # Stop recording -> saves valid video file and reports metadata
+            stop_rec_ack = client.send_and_expect_ack(
+                {"protocol_version": "1.0", "command": "STOP_RECORDING", "request_id": "rec-001", "timestamp_ms": 400}
+            )
+            assert stop_rec_ack["ok"] is True
+            assert stop_rec_ack["status"] == "STOPPING"
+
+            res = _wait_for_message(client, "recording_result", "rec-001")
+            assert res["ok"] is True
+            assert res["status"] == "RECORDING_SAVED"
+            assert res["filename"] == "recording_20261204_120000.mp4"
+            assert res["storage_location"] == "raspberry_pi"
+            assert res["size_bytes"] > 0
+            assert res["duration_s"] >= 0.05
+            assert Path(res["video_path"]).is_file()
+        finally:
+            client.close()
+    finally:
+        _stop_server(proc)
+
+    # 2. Script exiting 0 WITHOUT creating a valid non-empty file must NOT falsely report success
+    empty_script = tmp_path / "mock_record_empty.py"
+    empty_script.write_text(
+        "import argparse\n"
+        "p = argparse.ArgumentParser()\n"
+        "p.add_argument('--record-video', action='store_true')\n"
+        "p.add_argument('--output-dir', default='.')\n"
+        "p.parse_args()\n"
+        "print('RECORDING_PATH=/tmp/nonexistent_agroadas_video.mp4', flush=True)\n"
+    )
+    proc, port = _start_server(["--capture-script", str(empty_script), "--capture-dir", str(out_dir)])
+    try:
+        client = SimulatedAndroidTcpClient("127.0.0.1", port)
+        try:
+            ack = client.send_and_expect_ack(
+                {"protocol_version": "1.0", "command": "START_RECORDING", "request_id": "rec-empty", "timestamp_ms": 500}
+            )
+            assert ack["ok"] is True
+            res = _wait_for_message(client, "recording_result", "rec-empty")
+            assert res["ok"] is False
+            assert res["status"] == "RECORDING_FAILED"
+        finally:
+            client.close()
+    finally:
+        _stop_server(proc)
+
+    # 3. Camera unavailable error -> RECORDING_FAILED with stderr reason
+    fail_script = tmp_path / "mock_record_fail.py"
+    fail_script.write_text("import sys\nprint('Camera unavailable: picamera2 missing', file=sys.stderr)\nsys.exit(2)\n")
+    proc, port = _start_server(["--capture-script", str(fail_script), "--capture-dir", str(out_dir)])
+    try:
+        client = SimulatedAndroidTcpClient("127.0.0.1", port)
+        try:
+            ack = client.send_and_expect_ack(
+                {"protocol_version": "1.0", "command": "START_RECORDING", "request_id": "rec-fail", "timestamp_ms": 600}
+            )
+            assert ack["ok"] is True
+            res = _wait_for_message(client, "recording_result", "rec-fail")
+            assert res["ok"] is False
+            assert res["status"] == "RECORDING_FAILED"
+            assert "picamera2 missing" in res["error"]
+        finally:
+            client.close()
+    finally:
+        _stop_server(proc)
+

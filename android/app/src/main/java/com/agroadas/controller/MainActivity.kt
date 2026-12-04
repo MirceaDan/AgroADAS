@@ -3,7 +3,6 @@ package com.agroadas.controller
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Point
 import android.os.Bundle
@@ -14,7 +13,6 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.Spinner
@@ -26,6 +24,7 @@ import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.GoogleMap
 import com.google.android.gms.maps.OnMapReadyCallback
@@ -38,6 +37,7 @@ import com.google.android.gms.maps.model.Polygon
 import com.google.android.gms.maps.model.PolygonOptions
 import com.google.android.gms.maps.model.Polyline
 import com.google.android.gms.maps.model.PolylineOptions
+import java.io.File
 import java.util.Locale
 
 class MainActivity : AppCompatActivity(), OnMapReadyCallback {
@@ -82,12 +82,14 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
     // Map widgets & state
     private lateinit var tvMapStatusBanner: TextView
+    private lateinit var tvMapGpsLegend: TextView
     private lateinit var googleMapContainer: FrameLayout
     private lateinit var mapDrawingOverlay: MapDrawingOverlayView
     private lateinit var robotMapView: RobotMapView
     private lateinit var tvWorkAreaSummary: TextView
     private lateinit var btnToggleDrawMode: Button
     private lateinit var btnConfirmArea: Button
+    private lateinit var btnToggleMapType: Button
     private lateinit var btnToggleMapFallback: Button
 
     private lateinit var mapControllerState: MapControllerState
@@ -96,20 +98,19 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private var googleMap: GoogleMap? = null
     private var workAreaPolygon: Polygon? = null
     private var plannedRoutePolyline: Polyline? = null
-    private var completedRoutePolyline: Polyline? = null
+    private var trajectoryPolyline: Polyline? = null
     private var robotMarker: Marker? = null
     private var lastUserLocation: GeoPoint? = null
     private var mapFragmentAttached = false
     private lateinit var fusedLocationClient: FusedLocationProviderClient
+    private lateinit var workAreaStorageFile: File
 
-    // Camera widgets
-    private lateinit var tvCaptureStatus: TextView
-    private lateinit var pbCaptureBusy: ProgressBar
-    private lateinit var btnCaptureImage: Button
-    private lateinit var ivCapturedImage: ImageView
-    private lateinit var tvNoImagePlaceholder: TextView
-    private lateinit var tvCaptureMeta: TextView
-    private var lastRenderedImageRequestId: String? = null
+    // Camera / Video recording widgets
+    private lateinit var tvRecordingStatus: TextView
+    private lateinit var tvRecordingTimer: TextView
+    private lateinit var pbRecordingBusy: ProgressBar
+    private lateinit var btnRecordToggle: Button
+    private lateinit var tvRecordingMeta: TextView
 
     // Tasks & Settings widgets
     private lateinit var spinnerTask: Spinner
@@ -134,7 +135,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         override fun run() {
             client.tick(0.1f)
             renderTelemetry(client.currentTelemetry())
-            renderCaptureState(client.currentCaptureState())
+            renderRecordingState(client.currentRecordingState())
             handler.postDelayed(this, 100L)
         }
     }
@@ -144,6 +145,12 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         setContentView(R.layout.activity_main)
 
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
+        workAreaStorageFile = File(File(filesDir, "agroadas"), "work_area.json")
+        WorkAreaPersistence.loadFromFile(workAreaStorageFile)?.let { saved ->
+            if (workAreaSession.restoreConfirmed(saved.vertices)) {
+                geoAnchor = saved.anchor
+            }
+        }
         val playAvailable = try {
             GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(this) == ConnectionResult.SUCCESS
         } catch (_: Exception) {
@@ -188,20 +195,21 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         tvHomeProgressPct = findViewById(R.id.tvHomeProgressPct)
 
         tvMapStatusBanner = findViewById(R.id.tvMapStatusBanner)
+        tvMapGpsLegend = findViewById(R.id.tvMapGpsLegend)
         googleMapContainer = findViewById(R.id.googleMapContainer)
         mapDrawingOverlay = findViewById(R.id.mapDrawingOverlay)
         robotMapView = findViewById(R.id.robotMapView)
         tvWorkAreaSummary = findViewById(R.id.tvWorkAreaSummary)
         btnToggleDrawMode = findViewById(R.id.btnToggleDrawMode)
         btnConfirmArea = findViewById(R.id.btnConfirmArea)
+        btnToggleMapType = findViewById(R.id.btnToggleMapType)
         btnToggleMapFallback = findViewById(R.id.btnToggleMapFallback)
 
-        tvCaptureStatus = findViewById(R.id.tvCaptureStatus)
-        pbCaptureBusy = findViewById(R.id.pbCaptureBusy)
-        btnCaptureImage = findViewById(R.id.btnCaptureImage)
-        ivCapturedImage = findViewById(R.id.ivCapturedImage)
-        tvNoImagePlaceholder = findViewById(R.id.tvNoImagePlaceholder)
-        tvCaptureMeta = findViewById(R.id.tvCaptureMeta)
+        tvRecordingStatus = findViewById(R.id.tvRecordingStatus)
+        tvRecordingTimer = findViewById(R.id.tvRecordingTimer)
+        pbRecordingBusy = findViewById(R.id.pbRecordingBusy)
+        btnRecordToggle = findViewById(R.id.btnRecordToggle)
+        tvRecordingMeta = findViewById(R.id.tvRecordingMeta)
 
         spinnerTask = findViewById(R.id.spinnerTask)
         tvDetailedTelemetry = findViewById(R.id.tvDetailedTelemetry)
@@ -224,7 +232,6 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         }
         findViewById<Button>(R.id.btnHomeCaptureShortcut).setOnClickListener {
             selectSection(Section.CAMERA)
-            triggerImageCapture()
         }
     }
 
@@ -252,7 +259,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             client.sendImmediateStop()
         }
 
-        btnCaptureImage.setOnClickListener { triggerImageCapture() }
+        btnRecordToggle.setOnClickListener { toggleVideoRecording() }
 
         btnToggleDrawMode.setOnClickListener {
             if (mapControllerState.mode == MapRenderMode.GOOGLE_MAPS) {
@@ -263,14 +270,29 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             }
         }
         btnConfirmArea.setOnClickListener {
-            if (workAreaSession.confirm()) {
+            val validation = workAreaSession.validate()
+            if (validation.valid && workAreaSession.confirm()) {
                 mapDrawingOverlay.drawingEnabled = false
                 if (workAreaSession.vertices.isNotEmpty()) {
                     val first = workAreaSession.vertices.first()
                     geoAnchor = GeoAnchor(first.lat, first.lng)
+                    try {
+                        WorkAreaPersistence.saveToFile(
+                            workAreaStorageFile,
+                            PersistedWorkArea(
+                                vertices = workAreaSession.vertices,
+                                anchor = geoAnchor,
+                                areaSqMeters = workAreaSession.areaSqMeters(),
+                                savedAtMs = System.currentTimeMillis()
+                            )
+                        )
+                    } catch (_: Exception) {
+                    }
                 }
                 refreshMapUi()
                 renderGoogleMapOverlays(client.currentTelemetry())
+            } else {
+                tvWorkAreaSummary.text = "Invalid Work Area: ${validation.reason}"
             }
         }
         findViewById<Button>(R.id.btnUndoAreaPoint).setOnClickListener {
@@ -283,8 +305,22 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         findViewById<Button>(R.id.btnClearArea).setOnClickListener {
             workAreaSession.clear()
             robotMapView.clearDrawnWorkArea()
+            try {
+                if (workAreaStorageFile.exists()) workAreaStorageFile.delete()
+            } catch (_: Exception) {
+            }
             refreshMapUi()
             renderGoogleMapOverlays(client.currentTelemetry())
+        }
+        btnToggleMapType.setOnClickListener {
+            val style = mapControllerState.toggleLayerStyle()
+            googleMap?.mapType = if (style == MapLayerStyle.SATELLITE) {
+                GoogleMap.MAP_TYPE_HYBRID
+            } else {
+                GoogleMap.MAP_TYPE_NORMAL
+            }
+            refreshMapUi()
+            refreshSettingsDiagnostics()
         }
         findViewById<Button>(R.id.btnRecenterMap).setOnClickListener {
             recenterGoogleMap()
@@ -296,6 +332,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 ensureGoogleMapAttached()
             }
             refreshMapUi()
+            refreshSettingsDiagnostics()
         }
     }
 
@@ -397,9 +434,16 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     override fun onMapReady(map: GoogleMap) {
         googleMap = map
         try {
-            map.mapType = GoogleMap.MAP_TYPE_HYBRID
+            map.mapType = if (mapControllerState.layerStyle == MapLayerStyle.SATELLITE) {
+                GoogleMap.MAP_TYPE_HYBRID
+            } else {
+                GoogleMap.MAP_TYPE_NORMAL
+            }
             map.uiSettings.isZoomControlsEnabled = true
             map.uiSettings.isCompassEnabled = true
+            map.uiSettings.isZoomGesturesEnabled = true
+            map.uiSettings.isScrollGesturesEnabled = true
+            map.uiSettings.isRotateGesturesEnabled = true
             map.uiSettings.isMyLocationButtonEnabled = false
             map.moveCamera(
                 CameraUpdateFactory.newLatLngZoom(
@@ -415,6 +459,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             mapControllerState.onGoogleMapLoadError(e.message ?: "Map init failed")
         }
         refreshMapUi()
+        refreshSettingsDiagnostics()
     }
 
     @SuppressLint("MissingPermission")
@@ -423,14 +468,25 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         if (mapControllerState.locationPermission != LocationPermissionState.GRANTED) return
         try {
             gMap.isMyLocationEnabled = true
-            fusedLocationClient.lastLocation.addOnSuccessListener { loc ->
+            val onLoc: (android.location.Location?) -> Unit = { loc ->
                 if (loc != null) {
                     val gp = GeoPoint(loc.latitude, loc.longitude)
                     lastUserLocation = gp
+                    mapControllerState.onGpsFixUpdated(if (loc.hasAccuracy()) loc.accuracy else null)
                     if (!workAreaSession.confirmed && workAreaSession.vertices.isEmpty()) {
                         geoAnchor = GeoAnchor(gp.lat, gp.lng)
                     }
                     gMap.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(gp.lat, gp.lng), 19.0f))
+                    refreshMapUi()
+                    refreshSettingsDiagnostics()
+                }
+            }
+            fusedLocationClient.lastLocation.addOnSuccessListener { loc ->
+                if (loc != null) {
+                    onLoc(loc)
+                } else {
+                    fusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
+                        .addOnSuccessListener { fresh -> onLoc(fresh) }
                 }
             }
         } catch (_: Exception) {
@@ -439,6 +495,10 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
     private fun recenterGoogleMap() {
         val gMap = googleMap ?: return
+        if (mapControllerState.locationPermission == LocationPermissionState.GRANTED) {
+            enableMyLocationAndCenter()
+            return
+        }
         val target = lastUserLocation ?: workAreaSession.localPoseToGeo(
             client.currentTelemetry().x, client.currentTelemetry().y, geoAnchor
         )
@@ -452,32 +512,47 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         return robotMapView.getDrawnWorkArea()
     }
 
+    private fun currentRobotPositionSource(t: TelemetrySnapshot): RobotPositionSource = when {
+        !usingTcp -> RobotPositionSource.SIMULATED
+        t.connected && t.scaleMode == "METRIC" -> RobotPositionSource.LOCAL_ODOMETRY_ANCHORED
+        else -> RobotPositionSource.UNKNOWN
+    }
+
     private fun refreshMapUi() {
         tvMapStatusBanner.text = mapControllerState.statusBanner
+        tvMapGpsLegend.text =
+            "${mapControllerState.gpsAccuracyLabel()} | Area: Yellow/Green | Route: Blue | Trajectory: Bright Green"
         val showGoogle = mapControllerState.mode == MapRenderMode.GOOGLE_MAPS
         googleMapContainer.visibility = if (showGoogle) View.VISIBLE else View.GONE
         mapDrawingOverlay.visibility = if (showGoogle) View.VISIBLE else View.GONE
         robotMapView.visibility = if (showGoogle) View.GONE else View.VISIBLE
 
+        btnToggleMapType.isEnabled = showGoogle
+        btnToggleMapType.text = if (mapControllerState.layerStyle == MapLayerStyle.SATELLITE) {
+            "View: Satellite"
+        } else {
+            "View: Standard"
+        }
         btnToggleMapFallback.text = if (showGoogle) "Use Local Grid" else "Use Google Maps"
         btnToggleDrawMode.text = if (workAreaSession.drawingModeEnabled) "Drawing ON" else "Select Area"
         btnToggleDrawMode.setBackgroundColor(
             Color.parseColor(if (workAreaSession.drawingModeEnabled) "#E65100" else "#2E5E46")
         )
-        btnConfirmArea.isEnabled = workAreaSession.canConfirm()
+        val validation = workAreaSession.validate()
+        btnConfirmArea.isEnabled = validation.valid
 
-        val area = workAreaSession.areaSqMeters()
         val pts = workAreaSession.vertices.size
         val status = when {
-            workAreaSession.confirmed -> "Confirmed"
+            workAreaSession.confirmed -> "Confirmed & saved"
             workAreaSession.drawingModeEnabled -> "Drawing..."
+            pts >= 3 && !validation.valid -> validation.reason
             pts >= 3 -> "Ready to confirm"
             else -> "Tap Select Area to draw"
         }
         tvWorkAreaSummary.text = String.format(
             Locale.US,
-            "Work Area: %.1f m² · %d pts · %s",
-            area, pts, status
+            "Work Area: %s · %d pts · %s",
+            workAreaSession.formattedArea(), pts, status
         )
     }
 
@@ -496,62 +571,102 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         }
 
         plannedRoutePolyline?.remove()
-        completedRoutePolyline?.remove()
+        trajectoryPolyline?.remove()
         if (t.plannedRoute.size >= 2) {
             val geoRoute = workAreaSession.localRouteToGeo(t.plannedRoute, geoAnchor)
                 .map { LatLng(it.lat, it.lng) }
             plannedRoutePolyline = gMap.addPolyline(
                 PolylineOptions().addAll(geoRoute).color(Color.rgb(66, 165, 245)).width(6f)
             )
-            if (t.completedWaypoints >= 2) {
-                completedRoutePolyline = gMap.addPolyline(
-                    PolylineOptions()
-                        .addAll(geoRoute.take(t.completedWaypoints.coerceAtMost(geoRoute.size)))
-                        .color(Color.rgb(102, 187, 106))
-                        .width(8f)
-                )
-            }
         }
-
-        val robotGeo = workAreaSession.localPoseToGeo(t.x, t.y, geoAnchor)
-        val robotLatLng = LatLng(robotGeo.lat, robotGeo.lng)
-        val marker = robotMarker
-        if (marker == null) {
-            robotMarker = gMap.addMarker(
-                MarkerOptions()
-                    .position(robotLatLng)
-                    .title("AgroADAS Tractor")
-                    .snippet("${t.task} · ${t.state}")
-                    .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_GREEN))
+        if (t.trajectory.size >= 2) {
+            val geoTraj = workAreaSession.localRouteToGeo(t.trajectory, geoAnchor)
+                .map { LatLng(it.lat, it.lng) }
+            trajectoryPolyline = gMap.addPolyline(
+                PolylineOptions().addAll(geoTraj).color(Color.rgb(102, 187, 106)).width(8f)
             )
+        }
+
+        val posSource = currentRobotPositionSource(t)
+        if (posSource == RobotPositionSource.UNKNOWN) {
+            robotMarker?.remove()
+            robotMarker = null
         } else {
-            marker.position = robotLatLng
-            marker.snippet = "${t.task} · ${t.state}"
+            val robotGeo = workAreaSession.localPoseToGeo(t.x, t.y, geoAnchor)
+            val robotLatLng = LatLng(robotGeo.lat, robotGeo.lng)
+            val hue = if (posSource == RobotPositionSource.SIMULATED) {
+                BitmapDescriptorFactory.HUE_AZURE
+            } else {
+                BitmapDescriptorFactory.HUE_GREEN
+            }
+            val marker = robotMarker
+            if (marker == null) {
+                robotMarker = gMap.addMarker(
+                    MarkerOptions()
+                        .position(robotLatLng)
+                        .title(posSource.displayLabel)
+                        .snippet("${t.task} · ${t.state}")
+                        .icon(BitmapDescriptorFactory.defaultMarker(hue))
+                )
+            } else {
+                marker.position = robotLatLng
+                marker.title = posSource.displayLabel
+                marker.snippet = "${t.task} · ${t.state}"
+            }
         }
     }
 
-    private fun triggerImageCapture() {
-        val state = client.requestImageCapture()
-        renderCaptureState(state)
+    private fun toggleVideoRecording() {
+        val current = client.currentRecordingState()
+        val updated = if (current.isRecordingActive) {
+            client.stopVideoRecording()
+        } else {
+            client.startVideoRecording()
+        }
+        renderRecordingState(updated)
     }
 
-    private fun renderCaptureState(state: CaptureState) {
-        tvCaptureStatus.text = HomeScreenPresenter.formatCaptureBanner(state)
-        pbCaptureBusy.visibility = if (state.isBusy) View.VISIBLE else View.GONE
-        btnCaptureImage.isEnabled = !state.isBusy
-        btnCaptureImage.text = if (state.isBusy) "Capturing..." else "Capture Image"
-        tvCaptureMeta.text = "Request: ${state.requestId ?: "—"} | Path: ${state.imagePath ?: "—"}"
+    private fun renderRecordingState(state: RecordingState) {
+        tvRecordingStatus.text = HomeScreenPresenter.formatRecordingBanner(state)
+        pbRecordingBusy.visibility = if (state.isTransitioning) View.VISIBLE else View.GONE
+        btnRecordToggle.isEnabled = !state.isTransitioning
 
-        if (state.status == CaptureStatus.IMAGE_RETRIEVED &&
-            state.imageBytes != null &&
-            state.requestId != lastRenderedImageRequestId
-        ) {
-            val bmp = BitmapFactory.decodeByteArray(state.imageBytes, 0, state.imageBytes.size)
-            if (bmp != null) {
-                ivCapturedImage.setImageBitmap(bmp)
-                tvNoImagePlaceholder.visibility = View.GONE
-                lastRenderedImageRequestId = state.requestId
-            }
+        if (state.isRecordingActive) {
+            val elapsedMs = state.startedAtMs?.let { System.currentTimeMillis() - it } ?: 0L
+            tvRecordingTimer.text = "REC · ${HomeScreenPresenter.formatElapsedTime(elapsedMs)}"
+            tvRecordingTimer.setTextColor(Color.parseColor("#EF5350"))
+            btnRecordToggle.text = "Stop Recording"
+            btnRecordToggle.setBackgroundColor(Color.parseColor("#C62828"))
+        } else {
+            val finalLabel = state.durationSec?.let {
+                HomeScreenPresenter.formatElapsedTime((it * 1000.0).toLong())
+            } ?: "00:00"
+            tvRecordingTimer.text = "${state.status.name} · $finalLabel"
+            tvRecordingTimer.setTextColor(
+                Color.parseColor(
+                    when (state.status) {
+                        RecordingStatus.SAVED -> "#66BB6A"
+                        RecordingStatus.FAILED -> "#EF5350"
+                        else -> "#CFD8DC"
+                    }
+                )
+            )
+            btnRecordToggle.text = if (state.status == RecordingStatus.STOPPING) "Stopping..." else "Record"
+            btnRecordToggle.setBackgroundColor(Color.parseColor("#2E6F4E"))
+        }
+
+        val storageLabel = if (state.storageLocation == "raspberry_pi") {
+            "Raspberry Pi (remote — not stored on phone)"
+        } else {
+            state.storageLocation
+        }
+        val sizeKb = if (state.sizeBytes > 0L) String.format(Locale.US, "%.1f KB", state.sizeBytes / 1024.0) else "—"
+        val durLabel = state.durationSec?.let { String.format(Locale.US, "%.1f s", it) } ?: "—"
+        tvRecordingMeta.text = buildString {
+            appendLine("Storage: $storageLabel")
+            appendLine("Filename: ${state.filename ?: "—"}")
+            appendLine("Duration: $durLabel | Size: $sizeKb")
+            append("Path on Raspberry Pi: ${state.videoPath ?: "—"}")
         }
     }
 
@@ -585,9 +700,8 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         }
         tvSettingsDiagnostics.text = buildString {
             appendLine("Backend: ${if (usingTcp) "TCP (${etServerAddress.text})" else "Built-in SIMULATED"}")
-            appendLine("Google Maps API Key: ${if (BuildConfig.MAPS_API_KEY_CONFIGURED) "Configured" else "Not configured (offline fallback)"}")
-            appendLine("Map Mode: ${mapControllerState.mode}")
-            appendLine("Location Permission: ${mapControllerState.locationPermission}")
+            appendLine(mapControllerState.diagnosticsSummary())
+            appendLine("Work Area Storage: ${workAreaStorageFile.absolutePath}")
             appendLine(modelInfo)
             append("Note: Robot server uses simulated vehicle/tool dynamics unless physical MCU drivers are attached.")
         }

@@ -181,10 +181,11 @@ bool parseAndroidCommandJson(const std::string& json_line, AndroidCommand& out_c
     } else if (cmd == "AUTHORIZED_RESTART") {
         out_cmd.type = AndroidCommandType::AUTHORIZED_RESTART;
         extractStringField(json_line, "auth_key", out_cmd.auth_key);
-    } else if (cmd == "CAPTURE_IMAGE" || cmd == "FETCH_IMAGE") {
+    } else if (cmd == "CAPTURE_IMAGE" || cmd == "FETCH_IMAGE" || cmd == "START_RECORDING") {
         out_cmd.type = (cmd == "CAPTURE_IMAGE")
                            ? AndroidCommandType::CAPTURE_IMAGE
-                           : AndroidCommandType::FETCH_IMAGE;
+                           : ((cmd == "FETCH_IMAGE") ? AndroidCommandType::FETCH_IMAGE
+                                                     : AndroidCommandType::START_RECORDING);
         if (!extractStringField(json_line, "request_id", out_cmd.request_id) ||
             out_cmd.request_id.empty() || out_cmd.request_id.size() > 64) {
             out_error = cmd + " requires valid request_id (1-64 chars)";
@@ -194,6 +195,20 @@ bool parseAndroidCommandJson(const std::string& json_line, AndroidCommand& out_c
             const bool ok = std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_';
             if (!ok) {
                 out_error = cmd + " request_id contains invalid characters";
+                return false;
+            }
+        }
+    } else if (cmd == "STOP_RECORDING") {
+        out_cmd.type = AndroidCommandType::STOP_RECORDING;
+        extractStringField(json_line, "request_id", out_cmd.request_id);
+        if (out_cmd.request_id.size() > 64) {
+            out_error = "STOP_RECORDING request_id too long";
+            return false;
+        }
+        for (char c : out_cmd.request_id) {
+            const bool ok = std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_';
+            if (!ok) {
+                out_error = "STOP_RECORDING request_id contains invalid characters";
                 return false;
             }
         }

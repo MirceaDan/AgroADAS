@@ -37,6 +37,57 @@ data class CaptureState(
         get() = status == CaptureStatus.REQUEST_ACCEPTED || status == CaptureStatus.IN_PROGRESS
 }
 
+enum class RecordingStatus {
+    IDLE,
+    STARTING,
+    RECORDING,
+    STOPPING,
+    SAVED,
+    FAILED
+}
+
+data class RecordingState(
+    val status: RecordingStatus = RecordingStatus.IDLE,
+    val requestId: String? = null,
+    val startedAtMs: Long? = null,
+    val filename: String? = null,
+    val videoPath: String? = null,
+    val storageLocation: String = "raspberry_pi",
+    val durationSec: Double? = null,
+    val sizeBytes: Long = 0L,
+    val errorMessage: String? = null,
+    val exitCode: Int? = null,
+    val updatedAtMs: Long = 0L
+) {
+    val isRecordingActive: Boolean
+        get() = status == RecordingStatus.STARTING || status == RecordingStatus.RECORDING
+    val isTransitioning: Boolean
+        get() = status == RecordingStatus.STARTING || status == RecordingStatus.STOPPING
+}
+
+sealed class RecordingProtocolMessage {
+    data class Ack(
+        val command: String,
+        val requestId: String,
+        val ok: Boolean,
+        val status: String,
+        val error: String
+    ) : RecordingProtocolMessage()
+
+    data class Result(
+        val requestId: String,
+        val ok: Boolean,
+        val status: String,
+        val filename: String,
+        val videoPath: String,
+        val storageLocation: String,
+        val durationSec: Double,
+        val sizeBytes: Long,
+        val error: String,
+        val exitCode: Int
+    ) : RecordingProtocolMessage()
+}
+
 sealed class CaptureProtocolMessage {
     data class Ack(
         val requestId: String,
@@ -85,7 +136,8 @@ data class TelemetrySnapshot(
     val mappedBoundaries: List<List<Point2D>>,
     val obstacles: List<ObstacleDto>,
     val plannedRoute: List<Point2D>,
-    val completedWaypoints: Int
+    val completedWaypoints: Int,
+    val trajectory: List<Point2D> = emptyList()
 )
 
 object ProtocolCodec {
@@ -150,6 +202,62 @@ object ProtocolCodec {
             .put("request_id", requestId)
             .put("timestamp_ms", timestampMs)
             .toString()
+
+    fun buildStartRecordingCommand(requestId: String, timestampMs: Long): String =
+        JSONObject()
+            .put("protocol_version", PROTOCOL_VERSION)
+            .put("command", "START_RECORDING")
+            .put("request_id", requestId)
+            .put("timestamp_ms", timestampMs)
+            .toString()
+
+    fun buildStopRecordingCommand(requestId: String, timestampMs: Long): String =
+        JSONObject()
+            .put("protocol_version", PROTOCOL_VERSION)
+            .put("command", "STOP_RECORDING")
+            .put("request_id", requestId)
+            .put("timestamp_ms", timestampMs)
+            .toString()
+
+    fun parseRecordingMessage(jsonLine: String): RecordingProtocolMessage? {
+        val obj = try {
+            JSONObject(jsonLine)
+        } catch (_: Exception) {
+            return null
+        }
+        if (obj.optString("protocol_version", "") != PROTOCOL_VERSION) {
+            return null
+        }
+        val type = obj.optString("type", "")
+        val command = obj.optString("command", "")
+        return when {
+            (type == "ack" || type == "error") &&
+                (command == "START_RECORDING" || command == "STOP_RECORDING") -> {
+                RecordingProtocolMessage.Ack(
+                    command = command,
+                    requestId = obj.optString("request_id", ""),
+                    ok = obj.optBoolean("ok", false),
+                    status = obj.optString("status", if (obj.optBoolean("ok", false)) "ACCEPTED" else "REJECTED"),
+                    error = obj.optString("error", "")
+                )
+            }
+            type == "recording_result" -> {
+                RecordingProtocolMessage.Result(
+                    requestId = obj.optString("request_id", ""),
+                    ok = obj.optBoolean("ok", false),
+                    status = obj.optString("status", "RECORDING_FAILED"),
+                    filename = obj.optString("filename", ""),
+                    videoPath = obj.optString("video_path", ""),
+                    storageLocation = obj.optString("storage_location", "raspberry_pi"),
+                    durationSec = obj.optDouble("duration_s", 0.0),
+                    sizeBytes = obj.optLong("size_bytes", 0L),
+                    error = obj.optString("error", ""),
+                    exitCode = obj.optInt("exit_code", -1)
+                )
+            }
+            else -> null
+        }
+    }
 
     fun parseCaptureMessage(jsonLine: String): CaptureProtocolMessage? {
         val obj = try {

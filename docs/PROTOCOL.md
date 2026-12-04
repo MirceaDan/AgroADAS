@@ -20,6 +20,8 @@ Every command MUST include `"protocol_version": "1.0"`, `"command"`, and `"times
 | `AUTHORIZED_RESTART` | `"auth_key"` | Clears latched STOP/fault only if key matches and all preflight checks pass |
 | `CAPTURE_IMAGE` | `"request_id"` (alphanumeric/`_`/`-`, 1..64 chars) | Triggers `scripts/capture.py --once --no-startup-delay --skip-daylight-check --output-dir <dir>` asynchronously without blocking telemetry or safety STOP |
 | `FETCH_IMAGE` | `"request_id"` | Retrieves the captured image for a previously succeeded `request_id` (tracked in bounded server registry; max 4 MiB; base64-encoded) |
+| `START_RECORDING` | `"request_id"` (alphanumeric/`_`/`-`, 1..64 chars) | Starts continuous Raspberry Pi video recording via `scripts/capture.py --record-video --no-startup-delay --skip-daylight-check --output-dir <dir>` (default `data/captures/`) without blocking telemetry or safety STOP |
+| `STOP_RECORDING` | `"request_id"` | Stops the active video recording cleanly (`SIGTERM` + flush, `SIGKILL` fallback), verifies a non-empty video file exists on the Raspberry Pi, and emits `recording_result` |
 
 Example:
 ```json
@@ -44,6 +46,25 @@ Example:
 ```json
 {"protocol_version":"1.0","type":"image_data","request_id":"cap_1","status":"IMAGE_RETRIEVED","ok":true,"image_path":"20260727_140000.jpg","mime_type":"image/jpeg","size_bytes":24512,"image_base64":"...","error":"","timestamp_ms":1700001250}
 ```
+
+### 1.2b C++ Core → Android Video Recording Frames (`START_RECORDING` / `STOP_RECORDING`)
+
+1. Immediate acknowledgement to `START_RECORDING`:
+```json
+{"protocol_version":"1.0","type":"ack","command":"START_RECORDING","request_id":"rec_1","status":"RECORDING_STARTED","ok":true,"error":"","timestamp_ms":1700000100}
+```
+(If a recording is already active or the script cannot be launched, replies `type: "error"`, `status: "REJECTED"` or `"FAILED"`, `ok: false`.)
+
+2. Immediate acknowledgement to `STOP_RECORDING`:
+```json
+{"protocol_version":"1.0","type":"ack","command":"STOP_RECORDING","request_id":"rec_1","status":"STOPPING","ok":true,"error":"","timestamp_ms":1700005100}
+```
+
+3. Asynchronous completion result once the recording process terminates and the server verifies a non-empty file on disk (`data/captures/`):
+```json
+{"protocol_version":"1.0","type":"recording_result","request_id":"rec_1","status":"RECORDING_SAVED","ok":true,"filename":"20260727_140500_rec_1.mp4","video_path":"data/captures/20260727_140500_rec_1.mp4","storage_location":"raspberry_pi","duration_s":5.0,"size_bytes":184320,"exit_code":0,"error":"","timestamp_ms":1700005200}
+```
+(`status` is `"RECORDING_SAVED"` only when the process exited cleanly and `stat(video_path)` confirms a regular, non-empty file; otherwise `"RECORDING_FAILED"` with `ok: false` and a descriptive `error`.)
 
 ### 1.3 C++ Core → Android Telemetry
 

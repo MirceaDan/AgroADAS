@@ -42,6 +42,8 @@ class TcpRobotClient(
     )
     private val captureState = AtomicReference(CaptureState())
     private val captureSeq = AtomicLong(0L)
+    private val recordingState = AtomicReference(RecordingState())
+    private val recordingSeq = AtomicLong(0L)
 
     private var ioThread: Thread? = null
     private var txThread: Thread? = null
@@ -110,6 +112,60 @@ class TcpRobotClient(
         captureState.set(inProgress)
         enqueue(ProtocolCodec.buildCaptureImageCommand(reqId, now))
         return inProgress
+    }
+
+    override fun currentRecordingState(): RecordingState = recordingState.get()
+
+    override fun startVideoRecording(): RecordingState {
+        val current = recordingState.get()
+        if (current.isRecordingActive || current.status == RecordingStatus.STOPPING) {
+            return current
+        }
+        val now = System.currentTimeMillis()
+        if (!socketConnected.get()) {
+            val failed = RecordingState(
+                status = RecordingStatus.FAILED,
+                errorMessage = "Robot is not connected over TCP ($host:$port).",
+                updatedAtMs = now
+            )
+            recordingState.set(failed)
+            return failed
+        }
+        val reqId = "rec_${now}_${recordingSeq.incrementAndGet()}"
+        val starting = RecordingState(
+            status = RecordingStatus.STARTING,
+            requestId = reqId,
+            startedAtMs = now,
+            updatedAtMs = now
+        )
+        recordingState.set(starting)
+        enqueue(ProtocolCodec.buildStartRecordingCommand(reqId, now))
+        return starting
+    }
+
+    override fun stopVideoRecording(): RecordingState {
+        val current = recordingState.get()
+        val now = System.currentTimeMillis()
+        if (!current.isRecordingActive) {
+            return current
+        }
+        if (!socketConnected.get()) {
+            val failed = current.copy(
+                status = RecordingStatus.FAILED,
+                errorMessage = "Disconnected from Raspberry Pi before recording could be stopped cleanly.",
+                updatedAtMs = now
+            )
+            recordingState.set(failed)
+            return failed
+        }
+        val reqId = current.requestId ?: "rec_stop_$now"
+        val stopping = current.copy(
+            status = RecordingStatus.STOPPING,
+            updatedAtMs = now
+        )
+        recordingState.set(stopping)
+        enqueue(ProtocolCodec.buildStopRecordingCommand(reqId, now))
+        return stopping
     }
 
     override fun startFollowMe() {
@@ -220,6 +276,11 @@ class TcpRobotClient(
                 )
                 while (running.get()) {
                     val line = reader.readLine() ?: break
+                    val recMsg = ProtocolCodec.parseRecordingMessage(line)
+                    if (recMsg != null) {
+                        handleRecordingMessage(recMsg)
+                        continue
+                    }
                     val capMsg = ProtocolCodec.parseCaptureMessage(line)
                     if (capMsg != null) {
                         handleCaptureMessage(capMsg)
@@ -330,8 +391,95 @@ class TcpRobotClient(
         }
     }
 
+    private fun handleRecordingMessage(msg: RecordingProtocolMessage) {
+        val now = System.currentTimeMillis()
+        when (msg) {
+            is RecordingProtocolMessage.Ack -> {
+                if (msg.command == "START_RECORDING") {
+                    if (msg.ok) {
+                        val prev = recordingState.get()
+                        recordingState.set(
+                            prev.copy(
+                                status = RecordingStatus.RECORDING,
+                                requestId = msg.requestId.ifEmpty { prev.requestId },
+                                startedAtMs = prev.startedAtMs ?: now,
+                                errorMessage = null,
+                                updatedAtMs = now
+                            )
+                        )
+                    } else {
+                        recordingState.set(
+                            RecordingState(
+                                status = RecordingStatus.FAILED,
+                                requestId = msg.requestId.ifEmpty { recordingState.get().requestId },
+                                errorMessage = msg.error.ifEmpty { "Recording start rejected by Raspberry Pi" },
+                                updatedAtMs = now
+                            )
+                        )
+                    }
+                } else if (msg.command == "STOP_RECORDING") {
+                    if (msg.ok) {
+                        val prev = recordingState.get()
+                        recordingState.set(prev.copy(status = RecordingStatus.STOPPING, updatedAtMs = now))
+                    } else {
+                        recordingState.set(
+                            RecordingState(
+                                status = RecordingStatus.FAILED,
+                                requestId = msg.requestId.ifEmpty { recordingState.get().requestId },
+                                errorMessage = msg.error.ifEmpty { "Recording stop rejected by Raspberry Pi" },
+                                updatedAtMs = now
+                            )
+                        )
+                    }
+                }
+            }
+            is RecordingProtocolMessage.Result -> {
+                if (msg.ok && msg.videoPath.isNotBlank() && msg.sizeBytes > 0L) {
+                    recordingState.set(
+                        RecordingState(
+                            status = RecordingStatus.SAVED,
+                            requestId = msg.requestId,
+                            filename = msg.filename.ifBlank { msg.videoPath.substringAfterLast('/') },
+                            videoPath = msg.videoPath,
+                            storageLocation = msg.storageLocation.ifBlank { "raspberry_pi" },
+                            durationSec = msg.durationSec,
+                            sizeBytes = msg.sizeBytes,
+                            exitCode = msg.exitCode,
+                            updatedAtMs = now
+                        )
+                    )
+                } else {
+                    recordingState.set(
+                        RecordingState(
+                            status = RecordingStatus.FAILED,
+                            requestId = msg.requestId,
+                            filename = msg.filename.ifBlank { null },
+                            videoPath = msg.videoPath.ifBlank { null },
+                            storageLocation = msg.storageLocation.ifBlank { "raspberry_pi" },
+                            durationSec = msg.durationSec,
+                            sizeBytes = msg.sizeBytes,
+                            errorMessage = msg.error.ifBlank { "Recording failed on Raspberry Pi (${msg.status})" },
+                            exitCode = msg.exitCode,
+                            updatedAtMs = now
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     private fun closeCurrentSocket() {
         socketConnected.set(false)
+        val rec = recordingState.get()
+        if (rec.isRecordingActive || rec.status == RecordingStatus.STOPPING) {
+            recordingState.set(
+                rec.copy(
+                    status = RecordingStatus.FAILED,
+                    errorMessage = "Network disconnected from Raspberry Pi while recording.",
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            )
+        }
         synchronized(writerLock) {
             try {
                 activeWriter?.close()

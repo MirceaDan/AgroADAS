@@ -135,5 +135,61 @@ class GeoWorkAreaAndMapTest {
             "Expected geo marker position to update",
             poseStart.lat != poseAfter.lat || poseStart.lng != poseAfter.lng
         )
+        assertTrue("Expected simulated trajectory points to be recorded", moved.trajectory.size >= 2)
+    }
+
+    @Test
+    fun mapDiagnosticsLayerToggleAndGpsAccuracyWork() {
+        val noKey = MapControllerState(apiKeyConfigured = false, playServicesAvailable = true)
+        assertEquals(MapRenderMode.OFFLINE_GRID_FALLBACK, noKey.mode)
+        assertTrue(noKey.diagnosticsSummary().contains("Maps SDK for Android"))
+
+        val withKey = MapControllerState(apiKeyConfigured = true, playServicesAvailable = true)
+        assertEquals(MapLayerStyle.SATELLITE, withKey.layerStyle)
+        assertEquals(MapLayerStyle.STANDARD, withKey.toggleLayerStyle())
+        assertEquals(MapLayerStyle.SATELLITE, withKey.toggleLayerStyle())
+
+        withKey.onLocationPermissionResult(true)
+        withKey.onGpsFixUpdated(5.2f)
+        assertTrue(withKey.isGpsAccuracySufficient)
+        assertTrue(withKey.gpsAccuracyLabel().contains("Good"))
+
+        withKey.onGpsFixUpdated(28.0f)
+        assertFalse(withKey.isGpsAccuracySufficient)
+        assertTrue(withKey.gpsAccuracyLabel().contains("Low accuracy"))
+    }
+
+    @Test
+    fun polygonValidationRejectsSelfIntersectingAndPersistsValidGeoArea() {
+        val anchor = GeoAnchor(46.7712, 23.6236)
+        // Bowtie (self-intersecting) polygon must be rejected
+        val bowtie = listOf(
+            anchor.localToGeo(Point2D(0f, 0f)),
+            anchor.localToGeo(Point2D(10f, 10f)),
+            anchor.localToGeo(Point2D(10f, 0f)),
+            anchor.localToGeo(Point2D(0f, 10f))
+        )
+        val invalid = GeoAreaCalculator.validatePolygon(bowtie)
+        assertFalse(invalid.valid)
+        assertTrue(invalid.reason.contains("intersect", ignoreCase = true))
+
+        // Valid 120m x 100m field -> 1.20 ha formatting & JSON persistence round-trip
+        val field = listOf(
+            anchor.localToGeo(Point2D(0f, 0f)),
+            anchor.localToGeo(Point2D(120f, 0f)),
+            anchor.localToGeo(Point2D(120f, 100f)),
+            anchor.localToGeo(Point2D(0f, 100f))
+        )
+        val valid = GeoAreaCalculator.validatePolygon(field)
+        assertTrue(valid.valid)
+        val areaM2 = GeoAreaCalculator.computeAreaSqMeters(field)
+        assertTrue(GeoAreaCalculator.formatArea(areaM2).contains("ha"))
+
+        val persisted = PersistedWorkArea(field, anchor, areaM2, 123456L)
+        val json = WorkAreaPersistence.toJson(persisted)
+        val restored = WorkAreaPersistence.fromJson(json)
+        assertTrue(restored != null)
+        assertEquals(4, restored!!.vertices.size)
+        assertEquals(areaM2, restored.areaSqMeters, 1.0)
     }
 }

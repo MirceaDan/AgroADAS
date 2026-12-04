@@ -47,11 +47,16 @@ class SimulatedRobotBackendTest {
     }
 
     @Test
-    fun simulatedBackendDoesNotFabricateCameraImages() {
+    fun simulatedBackendDoesNotFabricateCameraImagesOrVideos() {
         val backend = SimulatedRobotBackend()
         val result = backend.requestImageCapture()
         assertEquals(CaptureStatus.CAPTURE_FAILED, result.status)
         assertTrue((result.errorMessage ?: "").contains("TCP", ignoreCase = true))
         assertTrue(result.imageBytes == null)
+
+        val rec = backend.startVideoRecording()
+        assertEquals(RecordingStatus.FAILED, rec.status)
+        assertTrue((rec.errorMessage ?: "").contains("TCP", ignoreCase = true))
+        assertTrue(rec.videoPath == null)
     }
 }

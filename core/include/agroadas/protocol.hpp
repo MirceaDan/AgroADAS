@@ -22,7 +22,9 @@ enum class AndroidCommandType {
     CANCEL = 7,
     AUTHORIZED_RESTART = 8,
     CAPTURE_IMAGE = 9,
-    FETCH_IMAGE = 10
+    FETCH_IMAGE = 10,
+    START_RECORDING = 11,
+    STOP_RECORDING = 12
 };
 
 struct AndroidCommand {

@@ -256,4 +256,102 @@ class TcpRobotClientTest {
             server.close()
         }
     }
+
+    @Test
+    fun videoRecordingStartStopMetadataAndDisconnectHandling() {
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val received = CopyOnWriteArrayList<String>()
+
+        val serverThread = Thread {
+            try {
+                val sock = server.accept()
+                val writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream(), StandardCharsets.UTF_8))
+                val reader = BufferedReader(InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8))
+                writer.write(
+                    """{"protocol_version":"1.0","timestamp_ms":100,"task":"NONE","state":"IDLE","pose":{"x":0.0,"y":0.0,"yaw":0.0,"scale_mode":"METRIC"},"battery":{"percent":85.0,"valid":true},"safety":{"stop_latched":false,"fault_active":false,"fault_code":"NONE","stop_source":"NONE"},"work_progress":{"percent":0.0,"completed_waypoints":0,"total_waypoints":0},"obstacles":[],"planned_route":[]}"""
+                )
+                writer.write("\n")
+                writer.flush()
+
+                var activeReqId = ""
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    val cmdLine = line!!
+                    received.add(cmdLine)
+                    val obj = org.json.JSONObject(cmdLine)
+                    val cmd = obj.optString("command", "")
+                    val reqId = obj.optString("request_id", "")
+                    if (cmd == "START_RECORDING") {
+                        activeReqId = reqId
+                        writer.write(
+                            """{"protocol_version":"1.0","type":"ack","command":"START_RECORDING","request_id":"$reqId","status":"RECORDING_STARTED","ok":true,"error":"","timestamp_ms":110}"""
+                        )
+                        writer.write("\n")
+                        writer.flush()
+                    } else if (cmd == "STOP_RECORDING") {
+                        writer.write(
+                            """{"protocol_version":"1.0","type":"ack","command":"STOP_RECORDING","request_id":"$activeReqId","status":"STOPPING","ok":true,"error":"","timestamp_ms":120}"""
+                        )
+                        writer.write("\n")
+                        writer.write(
+                            """{"protocol_version":"1.0","type":"recording_result","command":"RECORDING","request_id":"$activeReqId","status":"RECORDING_SAVED","ok":true,"filename":"recording_20261204_143000.mp4","video_path":"/home/pi/AgroADAS/data/captures/recording_20261204_143000.mp4","storage_location":"raspberry_pi","duration_s":3.4,"size_bytes":524288,"error":"","exit_code":0,"timestamp_ms":130}"""
+                        )
+                        writer.write("\n")
+                        writer.flush()
+                    }
+                }
+                sock.close()
+            } catch (_: Exception) {
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+
+        val client = TcpRobotClient(
+            host = "127.0.0.1",
+            port = port,
+            heartbeatIntervalMs = 200L,
+            staleTelemetryTimeoutMs = 1500L,
+            reconnectDelayMs = 200L
+        )
+        try {
+            // Disconnected recording request must fail cleanly
+            assertEquals(RecordingStatus.FAILED, client.startVideoRecording().status)
+
+            client.connect()
+            val connDeadline = System.currentTimeMillis() + 3000L
+            while (!client.currentTelemetry().connected && System.currentTimeMillis() < connDeadline) {
+                Thread.sleep(40)
+            }
+            assertTrue(client.currentTelemetry().connected)
+
+            client.startVideoRecording()
+            val recDeadline = System.currentTimeMillis() + 2000L
+            while (client.currentRecordingState().status != RecordingStatus.RECORDING &&
+                System.currentTimeMillis() < recDeadline
+            ) {
+                Thread.sleep(30)
+            }
+            assertEquals(RecordingStatus.RECORDING, client.currentRecordingState().status)
+
+            client.stopVideoRecording()
+            val saveDeadline = System.currentTimeMillis() + 2000L
+            while (client.currentRecordingState().status != RecordingStatus.SAVED &&
+                System.currentTimeMillis() < saveDeadline
+            ) {
+                Thread.sleep(30)
+            }
+            val saved = client.currentRecordingState()
+            assertEquals(RecordingStatus.SAVED, saved.status)
+            assertEquals("recording_20261204_143000.mp4", saved.filename)
+            assertEquals("raspberry_pi", saved.storageLocation)
+            assertEquals(524288L, saved.sizeBytes)
+            assertEquals(1, received.count { it.contains("\"command\":\"START_RECORDING\"") })
+            assertEquals(1, received.count { it.contains("\"command\":\"STOP_RECORDING\"") })
+        } finally {
+            client.disconnect()
+            server.close()
+        }
+    }
 }

@@ -130,17 +130,48 @@ std::string trimLine(std::string s) {
     return s.substr(start);
 }
 
-std::string extractCapturedPath(const std::string& stdout_text) {
+std::string extractKeyValueLine(const std::string& stdout_text, const std::string& prefix) {
     std::istringstream iss(stdout_text);
     std::string line;
-    const std::string prefix = "CAPTURED_PATH=";
+    std::string last_match;
     while (std::getline(iss, line)) {
         line = trimLine(line);
         if (line.rfind(prefix, 0) == 0) {
-            return trimLine(line.substr(prefix.size()));
+            last_match = trimLine(line.substr(prefix.size()));
         }
     }
-    return "";
+    return last_match;
+}
+
+std::string extractCapturedPath(const std::string& stdout_text) {
+    return extractKeyValueLine(stdout_text, "CAPTURED_PATH=");
+}
+
+std::string extractBaseFilename(const std::string& path) {
+    const auto slash = path.find_last_of("/\\");
+    return (slash == std::string::npos) ? path : path.substr(slash + 1);
+}
+
+std::string buildRecordingResultJson(const std::string& request_id, const std::string& status, bool ok,
+                                     const std::string& video_path, double duration_s,
+                                     uint64_t size_bytes, const std::string& error,
+                                     int exit_code, TimestampMs now_ms) {
+    std::ostringstream oss;
+    oss << "{\"protocol_version\":\"" << PROTOCOL_VERSION << "\","
+        << "\"type\":\"recording_result\","
+        << "\"command\":\"RECORDING\","
+        << "\"request_id\":\"" << escapeJsonStr(request_id) << "\","
+        << "\"status\":\"" << escapeJsonStr(status) << "\","
+        << "\"ok\":" << (ok ? "true" : "false") << ","
+        << "\"filename\":\"" << escapeJsonStr(extractBaseFilename(video_path)) << "\","
+        << "\"video_path\":\"" << escapeJsonStr(video_path) << "\","
+        << "\"storage_location\":\"raspberry_pi\","
+        << "\"duration_s\":" << duration_s << ","
+        << "\"size_bytes\":" << size_bytes << ","
+        << "\"error\":\"" << escapeJsonStr(error) << "\","
+        << "\"exit_code\":" << exit_code << ","
+        << "\"timestamp_ms\":" << now_ms << "}\n";
+    return oss.str();
 }
 
 bool setNonBlocking(int fd) {
@@ -161,6 +192,8 @@ std::string commandTypeName(AndroidCommandType type) {
         case AndroidCommandType::AUTHORIZED_RESTART: return "AUTHORIZED_RESTART";
         case AndroidCommandType::CAPTURE_IMAGE: return "CAPTURE_IMAGE";
         case AndroidCommandType::FETCH_IMAGE: return "FETCH_IMAGE";
+        case AndroidCommandType::START_RECORDING: return "START_RECORDING";
+        case AndroidCommandType::STOP_RECORDING: return "STOP_RECORDING";
         default: return "UNKNOWN";
     }
 }
@@ -322,6 +355,7 @@ void RobotTcpServer::stop() {
         return;
     }
     cleanupCaptureJob(true);
+    cleanupRecordingJob(true);
     const TimestampMs now_ms = monotonicNowMs();
     task_manager_.immediateStop(StopSource::ANDROID_STOP, now_ms, "RobotTcpServer shutdown");
 
@@ -470,6 +504,20 @@ void RobotTcpServer::handleCommandLine(ClientConn& client, const std::string& li
         case AndroidCommandType::FETCH_IMAGE:
             handleFetchImage(client, cmd.request_id, now_ms);
             return;
+
+        case AndroidCommandType::START_RECORDING:
+            ok = startRecordingJob(cmd.request_id, now_ms, err);
+            sendAll(client.fd, buildAckJson(cmd_name, ok, err, now_ms, cmd.request_id,
+                                            ok ? "RECORDING_STARTED" : "REJECTED"));
+            return;
+
+        case AndroidCommandType::STOP_RECORDING: {
+            std::string active_req_id = cmd.request_id;
+            ok = requestStopRecordingJob(now_ms, active_req_id, err);
+            sendAll(client.fd, buildAckJson(cmd_name, ok, err, now_ms, active_req_id,
+                                            ok ? "STOPPING" : "REJECTED"));
+            return;
+        }
 
         default:
             ok = false;
@@ -712,6 +760,206 @@ void RobotTcpServer::pollCaptureJob(TimestampMs now_ms) {
     }
 }
 
+bool RobotTcpServer::startRecordingJob(const std::string& request_id, TimestampMs now_ms, std::string& out_error) {
+    if (recording_job_.active) {
+        out_error = "Video recording already in progress";
+        return false;
+    }
+    if (capture_job_.active) {
+        out_error = "Camera busy with active still capture";
+        return false;
+    }
+
+    struct stat st{};
+    if (::stat(config_.capture_script_path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+        out_error = "Capture script not found: " + config_.capture_script_path;
+        return false;
+    }
+
+    int out_pipe[2] = {-1, -1};
+    int err_pipe[2] = {-1, -1};
+    if (::pipe(out_pipe) != 0) {
+        out_error = std::string("pipe(stdout) failed: ") + std::strerror(errno);
+        return false;
+    }
+    if (::pipe(err_pipe) != 0) {
+        ::close(out_pipe[0]);
+        ::close(out_pipe[1]);
+        out_error = std::string("pipe(stderr) failed: ") + std::strerror(errno);
+        return false;
+    }
+
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(out_pipe[0]);
+        ::close(out_pipe[1]);
+        ::close(err_pipe[0]);
+        ::close(err_pipe[1]);
+        out_error = std::string("fork() failed: ") + std::strerror(errno);
+        return false;
+    }
+
+    if (pid == 0) {
+        ::dup2(out_pipe[1], STDOUT_FILENO);
+        ::dup2(err_pipe[1], STDERR_FILENO);
+        ::close(out_pipe[0]);
+        ::close(out_pipe[1]);
+        ::close(err_pipe[0]);
+        ::close(err_pipe[1]);
+
+        std::vector<std::string> args = {
+            config_.capture_python_bin,
+            config_.capture_script_path,
+            "--record-video",
+            "--output-dir",
+            config_.capture_output_dir
+        };
+        std::vector<char*> argv;
+        argv.reserve(args.size() + 1);
+        for (auto& s : args) argv.push_back(s.data());
+        argv.push_back(nullptr);
+
+        ::execvp(argv[0], argv.data());
+        const char* msg = "execvp failed for video recording script\n";
+        (void)::write(STDERR_FILENO, msg, std::strlen(msg));
+        ::_exit(127);
+    }
+
+    ::close(out_pipe[1]);
+    ::close(err_pipe[1]);
+    setNonBlocking(out_pipe[0]);
+    setNonBlocking(err_pipe[0]);
+
+    recording_job_.active = true;
+    recording_job_.stop_requested = false;
+    recording_job_.pid = static_cast<int>(pid);
+    recording_job_.stdout_fd = out_pipe[0];
+    recording_job_.stderr_fd = err_pipe[0];
+    recording_job_.request_id = request_id;
+    recording_job_.started_ms = now_ms;
+    recording_job_.stop_requested_ms = 0;
+    recording_job_.stdout_buf.clear();
+    recording_job_.stderr_buf.clear();
+
+    Logger::instance().log(LogLevel::INFO, "RobotTcpServer",
+                           "Started async video recording request_id=" + request_id +
+                           " pid=" + std::to_string(pid) + " dir=" + config_.capture_output_dir);
+    return true;
+}
+
+bool RobotTcpServer::requestStopRecordingJob(TimestampMs now_ms, std::string& out_request_id, std::string& out_error) {
+    if (!recording_job_.active) {
+        out_error = "No active video recording to stop";
+        return false;
+    }
+    out_request_id = recording_job_.request_id;
+    if (!recording_job_.stop_requested) {
+        recording_job_.stop_requested = true;
+        recording_job_.stop_requested_ms = now_ms;
+        if (recording_job_.pid > 0) {
+            ::kill(recording_job_.pid, SIGTERM);
+        }
+        Logger::instance().log(LogLevel::INFO, "RobotTcpServer",
+                               "Requested graceful stop (SIGTERM) for recording request_id=" + out_request_id);
+    }
+    return true;
+}
+
+void RobotTcpServer::cleanupRecordingJob(bool force_kill) {
+    if (!recording_job_.active) return;
+    if (force_kill && recording_job_.pid > 0) {
+        ::kill(recording_job_.pid, SIGKILL);
+        int status = 0;
+        ::waitpid(recording_job_.pid, &status, 0);
+    }
+    if (recording_job_.stdout_fd >= 0) ::close(recording_job_.stdout_fd);
+    if (recording_job_.stderr_fd >= 0) ::close(recording_job_.stderr_fd);
+    recording_job_ = ActiveRecordingJob{};
+}
+
+void RobotTcpServer::pollRecordingJob(TimestampMs now_ms) {
+    if (!recording_job_.active) return;
+
+    auto drainPipe = [](int fd, std::string& target) {
+        if (fd < 0) return;
+        char buf[1024];
+        while (true) {
+            ssize_t n = ::read(fd, buf, sizeof(buf));
+            if (n > 0) {
+                if (target.size() < 16384) {
+                    target.append(buf, static_cast<size_t>(n));
+                }
+            } else {
+                break;
+            }
+        }
+    };
+
+    drainPipe(recording_job_.stdout_fd, recording_job_.stdout_buf);
+    drainPipe(recording_job_.stderr_fd, recording_job_.stderr_buf);
+
+    int status = 0;
+    pid_t res = ::waitpid(recording_job_.pid, &status, WNOHANG);
+    if (res == recording_job_.pid) {
+        drainPipe(recording_job_.stdout_fd, recording_job_.stdout_buf);
+        drainPipe(recording_job_.stderr_fd, recording_job_.stderr_buf);
+
+        int exit_code = -1;
+        if (WIFEXITED(status)) {
+            exit_code = WEXITSTATUS(status);
+        } else if (WIFSIGNALED(status)) {
+            exit_code = 128 + WTERMSIG(status);
+        }
+
+        const std::string req_id = recording_job_.request_id;
+        const std::string video_path = extractKeyValueLine(recording_job_.stdout_buf, "RECORDING_PATH=");
+        const std::string dur_str = extractKeyValueLine(recording_job_.stdout_buf, "RECORDING_DURATION_S=");
+        const std::string stderr_msg = trimLine(recording_job_.stderr_buf);
+        double duration_s = std::max(0.0, static_cast<double>(now_ms - recording_job_.started_ms) / 1000.0);
+        if (!dur_str.empty()) {
+            try {
+                duration_s = std::stod(dur_str);
+            } catch (...) {
+            }
+        }
+        cleanupRecordingJob(false);
+
+        struct stat file_st{};
+        const bool file_valid = !video_path.empty() &&
+                                ::stat(video_path.c_str(), &file_st) == 0 &&
+                                S_ISREG(file_st.st_mode) &&
+                                file_st.st_size > 0;
+
+        if (exit_code == 0 && file_valid) {
+            broadcastRawLine(buildRecordingResultJson(
+                req_id, "RECORDING_SAVED", true, video_path, duration_s,
+                static_cast<uint64_t>(file_st.st_size), "", 0, now_ms));
+        } else {
+            std::string err = !stderr_msg.empty()
+                                  ? stderr_msg
+                                  : (!file_valid ? "Recording completed without a valid non-empty video file"
+                                                 : ("Recording script failed with exit code " + std::to_string(exit_code)));
+            broadcastRawLine(buildRecordingResultJson(
+                req_id, "RECORDING_FAILED", false, video_path, duration_s,
+                file_valid ? static_cast<uint64_t>(file_st.st_size) : 0, err, exit_code, now_ms));
+        }
+        return;
+    }
+
+    if (recording_job_.stop_requested &&
+        config_.recording_stop_timeout_ms > 0 &&
+        (now_ms - recording_job_.stop_requested_ms) >= config_.recording_stop_timeout_ms) {
+        const std::string req_id = recording_job_.request_id;
+        const double duration_s = std::max(0.0, static_cast<double>(now_ms - recording_job_.started_ms) / 1000.0);
+        Logger::instance().log(LogLevel::WARN, "RobotTcpServer",
+                               "Recording stop timed out; force-killing process for request_id=" + req_id);
+        cleanupRecordingJob(true);
+        broadcastRawLine(buildRecordingResultJson(
+            req_id, "RECORDING_FAILED", false, "", duration_s, 0,
+            "Recording process did not exit cleanly after stop request", -1, now_ms));
+    }
+}
+
 void RobotTcpServer::readFromClients(TimestampMs now_ms) {
     char buf[4096];
     for (size_t i = 0; i < clients_.size(); ) {
@@ -830,6 +1078,7 @@ void RobotTcpServer::pollOnce(int timeout_ms) {
     }
 
     pollCaptureJob(now_ms);
+    pollRecordingJob(now_ms);
 
     if (now_ms - last_tick_ms_ >= config_.telemetry_period_ms) {
         stepControlLoop(now_ms);

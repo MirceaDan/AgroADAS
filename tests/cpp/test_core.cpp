@@ -256,6 +256,20 @@ void testProtocolRoundTripAndChecksum() {
         R"({"protocol_version":"1.0","command":"FETCH_IMAGE","request_id":"../etc/passwd","timestamp_ms":999})",
         cap_cmd, err));
 
+    // START_RECORDING / STOP_RECORDING validation
+    AndroidCommand rec_cmd{};
+    assert(parseAndroidCommandJson(
+        R"({"protocol_version":"1.0","command":"START_RECORDING","request_id":"rec_2026_01","timestamp_ms":1001})",
+        rec_cmd, err));
+    assert(rec_cmd.type == AndroidCommandType::START_RECORDING);
+    assert(rec_cmd.request_id == "rec_2026_01");
+    assert(!parseAndroidCommandJson(
+        R"({"protocol_version":"1.0","command":"START_RECORDING","timestamp_ms":1001})", rec_cmd, err));
+    assert(parseAndroidCommandJson(
+        R"({"protocol_version":"1.0","command":"STOP_RECORDING","request_id":"rec_2026_01","timestamp_ms":1050})",
+        rec_cmd, err));
+    assert(rec_cmd.type == AndroidCommandType::STOP_RECORDING);
+
     assert(!parseAndroidCommandJson(R"({"protocol_version":"9.9","command":"STOP"})", cmd, err));
 
     std::string frame = encodeMcuCommandFrame(7, VelocityCommand{0.5, -0.2, 0.0, 1000},

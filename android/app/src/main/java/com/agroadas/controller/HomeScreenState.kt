@@ -54,4 +54,29 @@ object HomeScreenPresenter {
         CaptureStatus.CAPTURE_FAILED ->
             "Capture failed: ${state.errorMessage ?: "Unknown error"}"
     }
+
+    fun formatElapsedTime(elapsedMs: Long): String {
+        val totalSec = (elapsedMs.coerceAtLeast(0L) / 1000L)
+        val mins = totalSec / 60L
+        val secs = totalSec % 60L
+        return String.format(Locale.US, "%02d:%02d", mins, secs)
+    }
+
+    fun formatRecordingBanner(state: RecordingState): String = when (state.status) {
+        RecordingStatus.IDLE ->
+            "Ready to record video on Raspberry Pi (saved under data/captures/)."
+        RecordingStatus.STARTING ->
+            "Starting Raspberry Pi camera recording (${state.requestId ?: ""})..."
+        RecordingStatus.RECORDING ->
+            "Recording video on Raspberry Pi..."
+        RecordingStatus.STOPPING ->
+            "Stopping recording and flushing video file on Raspberry Pi..."
+        RecordingStatus.SAVED -> {
+            val name = state.filename ?: "video"
+            val dur = state.durationSec?.let { String.format(Locale.US, "%.1fs", it) } ?: "—"
+            "Video saved on Raspberry Pi: $name ($dur)"
+        }
+        RecordingStatus.FAILED ->
+            "Recording failed: ${state.errorMessage ?: "Unknown error"}"
+    }
 }
