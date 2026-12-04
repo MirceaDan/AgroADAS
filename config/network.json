@@ -1,0 +1,11 @@
+{
+  "protocol_version": "1.0",
+  "bind_host": "0.0.0.0",
+  "default_robot_ip": "192.168.4.1",
+  "port": 8765,
+  "telemetry_rate_hz": 10,
+  "heartbeat_interval_ms": 500,
+  "comms_timeout_ms": 2000,
+  "stale_telemetry_timeout_ms": 2000,
+  "authorized_restart_key_note": "Default prototype key is AGROADAS_AUTHORIZED_RESET (replace for field deployment)"
+}

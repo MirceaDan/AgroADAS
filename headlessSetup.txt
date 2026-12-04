@@ -121,3 +121,382 @@ cp -r libtorch /home/mircea/Desktop/AgroADAS/agroadas_inference/thirdparty/
 pip install timm
 # the model is able to increase the detection rate for rabbit but still confuses misc with background which in turn requires dataset expansion for the 2 classes
 # the unquantized model is now ~25MB, while the quantized one ~5MB with an average execution time of 3 seconds (than compared to 8s for vit_b_16)
+
+
+================================================================================
+AGROADAS END-TO-END SETUP, PACKAGING & DEPLOYMENT GUIDE
+================================================================================
+
+This guide preserves the original Raspberry Pi setup notes above and extends
+them into a complete reference for the AgroADAS ecosystem:
+  - C++17 Core & TCP Robot Server (`core/`, `build/agroadas_robot_server`)
+  - Python Mapping & Perception Modules (`mapping/`, `perception/`, `train/`)
+  - Standalone Raspberry Pi LibTorch Inference App (`agroadas_inference/`)
+  - Microcontroller Watchdog Protocol (`firmware/mcu_interface.hpp`)
+  - Android 10+ Controller App (`android/`, `android/apk/`)
+  - Shared Network Configuration (`config/network.json`)
+
+IMPORTANT STATUS DISTINCTION:
+  - WORKING & VERIFIED: C++17 core + safety supervisor + TCP robot server
+    (`agroadas_robot_server`), Python mapping/VO/scale-fusion/Phi(B)/classical
+    perception CLIs, Android Debug & Release APKs + JUnit tests, and automated
+    localhost TCP integration tests (real C++ server + simulated Android client).
+  - SIMULATED: Vehicle drive controller, tool controller (with 300 ms mechanical
+    spin-down), sensor/MCU heartbeat feed in `agroadas_robot_server`, and the
+    built-in Android `SimulatedRobotBackend`.
+  - MISSING / HARDWARE-UNVERIFIED: Trained neural weights (`.ts`/`.onnx`/`.pth`),
+    physical Raspberry Pi 5 camera/IMU/wheel-encoder/UART-MCU runtime drivers,
+    on-device Android UI testing (no physical phone/emulator attached), and
+    hardware emergency-stop validation.
+
+
+--------------------------------------------------------------------------------
+A. DEVELOPMENT MACHINE SETUP, BUILD & PACKAGING
+--------------------------------------------------------------------------------
+
+1. Required Tools & Dependencies
+   Linux / Raspberry Pi:
+     - g++ (C++17), make, cmake >= 3.16
+     - Python 3.10+, pytest, numpy, opencv-python (or python3-opencv)
+     - For Android APK builds: JDK 17+ (`JAVA_HOME`), Android SDK (`ANDROID_HOME`)
+       with `platforms;android-34` and `build-tools;34.0.0`, `platform-tools` (`adb`)
+   Windows (Development Host):
+     - Git, JDK 17+ (`JAVA_HOME`), Android SDK (`ANDROID_HOME`) with API 34
+     - For C++ core: MSYS2/MinGW or WSL2 (note: `agroadas_robot_server` uses
+       POSIX sockets and targets Linux/Raspberry Pi or WSL2)
+     - Python 3.10+ with `pip install pytest numpy opencv-python`
+
+2. Repository Setup
+   Linux / Raspberry Pi:
+     git clone <repo-url> AgroADAS
+     cd AgroADAS
+
+   Windows (PowerShell / cmd):
+     git clone <repo-url> AgroADAS
+     cd AgroADAS
+
+3. Build & Test the C++17 Core and Robot Server (Linux / Raspberry Pi / WSL2)
+   Using Make:
+     make clean && make all
+     make test-cpp
+     make demo
+
+   Using CMake:
+     cmake -S . -B build
+     cmake --build build
+     ctest --test-dir build --output-on-failure
+
+   Generated C++ binaries in `build/`:
+     - `build/agroadas_core_tests`    (7 unit/safety/firmware test suites)
+     - `build/agroadas_sim_demo`      (deterministic end-to-end simulation demo)
+     - `build/agroadas_robot_server`  (real TCP server on default port 8765)
+
+4. Run Python Tests & Perception / Mapping CLIs
+   Linux / Raspberry Pi:
+     make test-py
+     # or directly:
+     python3 -m pytest -q tests/python
+
+   Windows (unit tests that do not require Linux binary):
+     python -m pytest -q tests/python/test_mapping_and_perception.py
+
+   Verified standalone CLIs:
+     python3 -m mapping.evaluate_sequence
+     python3 -m perception.terrain_segmentation.segmenter --mask datasets/sample/20231229_131009_mask.png
+     python3 -m perception.depth_estimation.depth_estimator --image datasets/sample/20231229_131009.png --backend classical
+     python3 -m perception.person_tracking.tracker --image datasets/sample/20231229_131009.png --backend classical
+     python3 -m perception.hand_gesture.gesture_recognizer --image datasets/sample/20231229_131009.png
+     python3 -m perception.voice_stop.keyword_spotter
+
+5. Build Both Android APK Variants (Debug & Release)
+   Recommended single-command rebuild & copy to `android/apk/`:
+   Linux / macOS:
+     ./android/build_apks.sh
+     # or from repo root:
+     make android-apks
+
+   Windows:
+     android\build_apks.bat
+
+   Direct Gradle invocation (from `android/`):
+   Linux / macOS:
+     cd android
+     ./gradlew testDebugUnitTest testReleaseUnitTest assembleDebug assembleRelease --no-daemon
+
+   Windows:
+     cd android
+     gradlew.bat testDebugUnitTest testReleaseUnitTest assembleDebug assembleRelease --no-daemon
+
+   APK Deliverables (refreshed by `build_apks.sh` / `build_apks.bat`):
+     - `android/apk/AgroADAS-debug.apk`
+     - `android/apk/AgroADAS-release.apk`
+
+   Release Signing Status & Production Signing:
+     - No passwords, private keys, or keystores are committed to this repository.
+     - By default (when no production keystore is configured), `android/app/build.gradle.kts`
+       signs `AgroADAS-release.apk` using the local Android debug keystore
+       (`~/.android/debug.keystore`). This makes it an installable **debug-signed
+       release build for local testing only** — it is NOT a production-signed release.
+     - To produce a production-signed release APK, provide your own keystore via
+       environment variables (or an uncommitted `android/keystore.properties`):
+         AGROADAS_KEYSTORE_PATH=/path/to/release.jks
+         AGROADAS_KEYSTORE_PASSWORD=...
+         AGROADAS_KEY_ALIAS=...
+         AGROADAS_KEY_PASSWORD=...
+     - IMPORTANT: Android requires all future app updates to be signed with the
+       same signing certificate. Upgrading from a debug-signed APK to a
+       production-signed APK requires uninstalling the old APK first.
+
+6. Installing the APK on an Android 10+ Phone
+   Via `adb` (USB debugging enabled on phone):
+   Linux / macOS:
+     adb devices
+     adb install -r android/apk/AgroADAS-debug.apk
+     # or release:
+     adb install -r android/apk/AgroADAS-release.apk
+     adb shell am start -n com.agroadas.controller/.MainActivity
+
+   Windows:
+     adb devices
+     adb install -r android\apk\AgroADAS-debug.apk
+     adb shell am start -n com.agroadas.controller/.MainActivity
+
+   Manual sideload (no PC/adb required):
+     1. Copy `android/apk/AgroADAS-release.apk` (or `AgroADAS-debug.apk`) to the
+        phone via USB, SD card, or local file transfer.
+     2. Open the APK in the phone's Files app.
+     3. Allow "Install unknown apps" for the file manager if prompted.
+     4. Tap Install, then launch "AgroADAS Robot".
+
+7. Common Build & Deployment Errors
+   - `JAVA_HOME is not set` or wrong JDK version:
+     Ensure `JAVA_HOME` points to a full JDK 17+ (including `javac`).
+   - `SDK location not found`:
+     Set `ANDROID_HOME` (e.g. `$HOME/Android/Sdk`) or create `android/local.properties`
+     with `sdk.dir=/path/to/Android/Sdk` (never commit `local.properties`).
+   - Offline Gradle build fails on `lintVitalAnalyzeRelease`:
+     Already mitigated in `android/app/build.gradle.kts` (`lint { checkReleaseBuilds = false }`).
+   - `adb install` fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`:
+     Uninstall the previous package signed with a different key:
+       adb uninstall com.agroadas.controller
+   - `bind() failed on 0.0.0.0:8765: Address already in use`:
+     Another `agroadas_robot_server` instance is running; stop it or pass `--port <port>`.
+
+
+--------------------------------------------------------------------------------
+B. RASPBERRY PI DEPLOYMENT
+--------------------------------------------------------------------------------
+
+1. Supported Hardware & OS Assumptions
+   - Target board: Raspberry Pi 5 (64-bit `aarch64`), Raspberry Pi OS Bookworm (64-bit).
+   - Minimum 4 GB RAM recommended (8 GB recommended if running LibTorch + OpenCV).
+   - Active cooling required for sustained neural inference.
+
+2. Camera & Sensor Setup
+   - CSI Camera (libcamera / Picamera2):
+     Verify camera detection:
+       rpicam-hello --list-cameras
+     System packages:
+       sudo apt update
+       sudo apt install -y g++ cmake make pkg-config libopencv-dev python3-opencv \
+         libjsoncpp-dev libcamera-dev libcamera-apps python3-picamera2 python3-numpy python3-pytest
+   - Wheel encoders, IMU, and Microcontroller (UART / USB-CDC):
+     Connected over `/dev/ttyACM0` or `/dev/ttyUSB0` at `115200 8N1` using the
+     checksummed ASCII frame format in `firmware/mcu_interface.hpp` and `docs/PROTOCOL.md`.
+     NOTE: Physical serial/GPIO/IMU drivers are NOT yet implemented in `core/`;
+     `agroadas_robot_server` currently runs with `SimulatedVehicleController` and
+     `SimulatedToolController`.
+
+3. Existing `agroadas_inference/` LibTorch App vs. New `perception/` Modules
+   - `agroadas_inference/` is STILL A SEPARATE standalone C++ application.
+     It uses `libcamera` (`camera/camera.cpp`), OpenCV, JsonCpp, and LibTorch
+     (`thirdparty/libtorch`) to load `agroadas_inference/model/agroadas.ts` (or
+     `agroadas_q.ts`) according to `agroadas_inference/model/model_info.json`,
+     runs segmentation + waypoint inference, and saves `output/latest_inference.jpg`.
+   - It does NOT currently call `perception/` (Python) and does NOT yet publish
+     detections into `core/` (`TaskManager` / `WorldModel`).
+   - Build & launch `agroadas_inference/` (requires LibTorch installed in
+     `agroadas_inference/thirdparty/libtorch` and `libcamera-dev`):
+       cd agroadas_inference
+       cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+       cmake --build build
+       ./build/agroadas
+
+4. Model Weights, Configuration & Error Reporting
+   - No trained `.ts`, `.pth`, or `.onnx` weights are bundled in this repository.
+   - `agroadas_inference/` expects TorchScript weights at:
+       `agroadas_inference/model/agroadas.ts` (unquantized) or `agroadas_q.ts` (quantized)
+     If missing, `agroadas_inference/src/main.cpp` prints:
+       `No compatible TorchScript model found in model/.` and exits `-1`.
+   - `train/` (`train/train.py`, `train/model.py` -> `AgriBoundaryNet`) can train
+     and export a segmentation/waypoint model once a full dataset is populated
+     (`datasets/train/` currently holds only 1 sample image/mask).
+   - `perception/` neural loaders validate weight files via `validate_model_file()`
+     and raise `MissingWeightsError` (or `UnsupportedHardwareError` for unavailable
+     accelerators). They never silently fall back to randomly initialized weights.
+
+5. Current Startup Integration & Missing Pieces
+   - Reproducible startup sequence available today on Raspberry Pi / Linux:
+     1) Build C++ core & robot server: `make all`
+     2) Start robot TCP server: `./build/agroadas_robot_server --config config/network.json --tool mower`
+     3) Connect Android app over LAN/Wi-Fi to `<pi-ip>:8765`.
+   - What is NOT yet wired into a live hardware loop:
+     - Live camera frames from `libcamera` -> `perception/` -> `core/TaskManager` IPC bridge.
+     - Live UART serial driver speaking `$AGRO,v1,...*CS` to a flashed MCU.
+     - Live wheel encoder + IMU -> `mapping/scale_estimator.py` -> `WorldModel` pose stream.
+
+
+--------------------------------------------------------------------------------
+C. RASPBERRY PI SERVER & ANDROID CLIENT ARCHITECTURE
+--------------------------------------------------------------------------------
+
+1. Network Configuration (Single Source of Truth: `config/network.json`)
+   - Default bind address: `0.0.0.0` (all interfaces on Raspberry Pi)
+   - Default robot IP (hotspot mode): `192.168.4.1`
+   - Default TCP port: `8765` (consistent across `config/network.json`,
+     `docs/PROTOCOL.md`, `core/include/agroadas/tcp_server.hpp`, and
+     `android/.../ProtocolModels.kt`)
+   - Override port via `--port <port>`, `AGROADAS_PORT=<port>`, or `--config <file>`.
+
+2. Protocol & Framing (`v1.0`)
+   - Transport: TCP with `TCP_NODELAY`, line-delimited UTF-8 JSON (`\n` terminated).
+   - Server -> Client: Telemetry JSON at 10 Hz (`telemetry_rate_hz: 10`) containing
+     `protocol_version`, `timestamp_ms`, `task`, `state`, `pose`, `velocity`,
+     `tool`, `battery`, `safety`, `work_progress`, `obstacles`, `planned_route`.
+   - Client -> Server: Commands (`HEARTBEAT`, `STOP`, `START_FOLLOW_ME`,
+     `START_COVERAGE`, `PAUSE`, `RESUME`, `CANCEL`, `AUTHORIZED_RESTART`).
+   - Server replies to commands with `{"protocol_version":"1.0","type":"ack"|"error",...}`.
+
+3. Connection Lifecycle, Heartbeats, Watchdogs & Reconnection
+   - Android `TcpRobotClient` sends `HEARTBEAT` every 500 ms.
+   - Server `SafetySupervisor` enforces a 2000 ms comms watchdog (`comms_timeout_ms`).
+     If the client disconnects or heartbeats stop, the robot enters latched safe stop
+     (`fault_code: "COMMS_TIMEOUT"`).
+   - Android detects stale telemetry after 2000 ms (`STALE_TELEMETRY_TIMEOUT_MS`),
+     displays `OFFLINE` / `(STALE)`, and retries TCP connection every 1500 ms.
+   - `STOP` bypasses the normal outbound queue, flushes immediately over local TCP,
+     latches `STOPPED_LATCHED` on the server, and requires zero internet access.
+
+4. Prototype Authentication / Authorization
+   - Prototype authorized restart key: `AGROADAS_AUTHORIZED_RESET`.
+   - No TLS or per-user login is implemented yet; restrict access to a dedicated
+     WPA2/WPA3 local Wi-Fi AP or private LAN. Replace the default restart key
+     before any field trials.
+
+5. Firewall, Network Setup & IP Discovery on Raspberry Pi
+   - Allow TCP port 8765 on LAN/Wi-Fi (if `ufw` is enabled):
+       sudo ufw allow 8765/tcp
+   - Find the Raspberry Pi's IP address:
+       hostname -I
+       # or via mDNS on the same LAN:
+       ping raspberrypi.local
+   - For field operation without an external router, configure Raspberry Pi as a
+     local Wi-Fi Access Point (e.g. `nmcli` / `hostapd` with static IP `192.168.4.1`).
+
+6. Running & Testing Without Physical Robot Hardware
+   Terminal 1 (Linux / Raspberry Pi / WSL2):
+     make all
+     ./build/agroadas_robot_server --config config/network.json --tool mower
+
+   Android App:
+     1. Open "AgroADAS Robot".
+     2. Default mode is `SIMULATED` (built-in local simulation, no network needed).
+     3. To connect to the C++ server, enter `<server-ip>:8765` in the top address bar
+        and tap `Connect TCP`.
+     4. For Android Emulator on the same host, use `10.0.2.2:8765`.
+
+   Automated End-to-End Test (real C++ server + simulated Android TCP client):
+     python3 -m pytest -v tests/python/test_robot_server_integration.py
+
+
+--------------------------------------------------------------------------------
+D. INFERENCE & MODEL EXECUTION PIPELINE
+--------------------------------------------------------------------------------
+
+Intended Runtime Dataflow:
+  Camera -> Preprocessing -> Inference -> Detections / Segmentation / Depth
+         -> Mapping & Tracking -> Task Manager / Planner -> Vehicle / Tool Interface
+
+Actual Status of Each Stage:
+  1. Camera Capture:
+     - `agroadas_inference/camera/camera.cpp` (libcamera) & `scripts/capture.py` (Picamera2):
+       Implemented for Raspberry Pi CSI camera, NOT hardware-validated here, NOT wired to `core/`.
+  2. Preprocessing:
+     - `perception/common/types.py` (`preprocess_image_nchw`) & `agroadas_inference/inference/inference.cpp`:
+       Implemented and unit-tested.
+  3. Neural Inference:
+     - `perception/person_tracking/tracker.py` (ONNX): Loader tested; **MISSING WEIGHTS**.
+     - `perception/hand_gesture/gesture_recognizer.py` (ONNX): Loader tested; **MISSING WEIGHTS**.
+     - `perception/voice_stop/keyword_spotter.py` (ONNX): Loader tested; **MISSING WEIGHTS**.
+     - `perception/depth_estimation/depth_estimator.py` (ONNX): Loader tested; **MISSING WEIGHTS**.
+     - `perception/terrain_segmentation/segmenter.py` (`AgriBoundaryNet` TorchScript): Loader tested; **MISSING WEIGHTS**.
+     - `agroadas_inference/` (LibTorch): Code present; **MISSING WEIGHTS** & not tested on Pi.
+  4. Classical Baselines & Deterministic Operators (EXECUTABLE TODAY):
+     - Terrain Phi(B) boundary-to-waypoint operator (`perception/terrain_segmentation/segmenter.py --mask ...`):
+       Validated on real sample mask `datasets/sample/20231229_131009_mask.png`.
+     - Classical motion person detector, ground-plane depth baseline, traversability estimator:
+       Executable and unit-tested (heuristic baselines only).
+  5. Mapping & Tracking:
+     - `mapping/` (wide-angle calibration, ORB monocular VO, triangulation, wheel/IMU scale fusion):
+       Executable and tested on synthetic 3D sequence (`python3 -m mapping.evaluate_sequence`).
+       Not yet connected to live camera/wheel/IMU streams.
+  6. Task Manager, Safety Supervisor & Coverage Planner (`core/`):
+     - Implemented, unit-tested, and running live inside `build/agroadas_robot_server`.
+  7. Vehicle & Tool Interface (`core/src/hardware_abstraction.cpp`, `firmware/mcu_interface.hpp`):
+     - `SimulatedVehicleController` & `SimulatedToolController` run in `agroadas_robot_server`.
+     - MCU checksummed UART protocol is unit-tested; no physical serial driver or flashed MCU yet.
+
+
+--------------------------------------------------------------------------------
+E. STARTUP, SHUTDOWN & OPERATIONAL SAFETY
+--------------------------------------------------------------------------------
+
+SAFETY WARNING:
+  Android STOP and software watchdogs are NOT a substitute for a physical
+  normally-closed (NC) emergency-stop mushroom switch wired directly into the
+  motor and tool power relays. This software is NOT safety-certified.
+
+End-to-End Operational Sequence:
+  1. [AUTOMATIC / MANUAL] Raspberry Pi boot and OS services startup
+     (optional systemd unit for `agroadas_robot_server` or manual launch).
+  2. [MANUAL / FUTURE AUTO] Camera & sensor initialization
+     (verify `rpicam-hello --list-cameras`, wheel encoders, IMU).
+  3. [MANUAL / FUTURE AUTO] MCU connection & heartbeat validation
+     (verify `$AGRO,v1,...*CS` serial link and 400 ms MCU watchdog; currently simulated).
+  4. [MANUAL] Model loading & inference readiness checks
+     (verify `.ts`/`.onnx` weights exist; missing weights fail fast with explicit errors).
+  5. [MANUAL / SYSTEMD] Start C++ core & robot TCP server:
+       ./build/agroadas_robot_server --config config/network.json --tool mower
+  6. [MANUAL] Connect Android app to `<pi-ip>:8765` over local Wi-Fi/LAN;
+     confirm `ONLINE`, valid battery, `Scale: METRIC`, and `State: IDLE`.
+  7. [MANUAL] Select task (`FOLLOW_ME`, `PLOWING`, `MOWING`, or `SNOW_REMOVAL`),
+     draw work-area polygon on `RobotMapView` for coverage tasks, and tap `Start`.
+  8. [MANUAL] Monitor pose, planned route, progress %, battery, and fault/stop state.
+  9. [MANUAL / AUTOMATIC FAIL-SAFE] STOP, fault recovery & controlled shutdown:
+     - Tap `IMMEDIATE STOP` (or press physical E-STOP) at any time.
+     - Robot zeros drive velocity, initiates mechanical tool spin-down, and latches
+       `STOPPED_LATCHED`.
+     - After hazard is cleared and tool reports `SAFE_STOPPED`, tap `Auth Restart`
+       (sends `AUTHORIZED_RESTART` with valid key; rejected if any preflight check fails).
+     - Controlled server shutdown: press `Ctrl+C` (`SIGINT`) or send `SIGTERM`;
+       server triggers `immediateStop` before closing sockets.
+
+Fail-Safe Behavior:
+  - Missing perception, stale localization (>500 ms), MCU timeout (>500 ms),
+    comms loss (>2000 ms), low battery, or tool fault automatically latch safe stop.
+
+
+--------------------------------------------------------------------------------
+F. OFFLINE OPERATION
+--------------------------------------------------------------------------------
+
+1. Internet Access Needed ONLY During Initial Setup / Build:
+   - Installing OS packages (`apt`), Python packages (`pip`), Gradle/Android SDK
+     components, or downloading/training neural model weights.
+2. Local Network Access Needed at Runtime (NO Internet Required):
+   - Phone and Raspberry Pi must share a local Wi-Fi network (Raspberry Pi AP
+     hotspot or local router LAN) so Android `TcpRobotClient` can reach `<pi-ip>:8765`.
+3. Runtime Internet Requirements:
+   - NONE. The core control loop, safety supervisor, coverage planner, robot TCP
+     server, Android UI, map canvas, and `IMMEDIATE STOP` have zero external cloud
+     or internet dependencies.

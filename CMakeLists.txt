@@ -12,6 +12,9 @@ add_subdirectory(core)
 add_executable(agroadas_sim_demo simulation/sim_demo.cpp)
 target_link_libraries(agroadas_sim_demo PRIVATE agroadas_core)
 
+add_executable(agroadas_robot_server core/src/robot_server_main.cpp)
+target_link_libraries(agroadas_robot_server PRIVATE agroadas_core)
+
 add_executable(agroadas_core_tests tests/cpp/test_core.cpp)
 target_link_libraries(agroadas_core_tests PRIVATE agroadas_core)
 

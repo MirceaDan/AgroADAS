@@ -119,6 +119,12 @@ std::string serializeTelemetryJson(const SystemTelemetry& t, const WorldModel& w
             << ",\"y\":" << obs[i].position.y
             << ",\"r\":" << obs[i].radius_m << "}";
     }
+    oss << "],\"planned_route\":[";
+    const auto& route = world.workProgress().planned_route;
+    for (size_t i = 0; i < route.size(); ++i) {
+        if (i > 0) oss << ",";
+        oss << "[" << route[i].x << "," << route[i].y << "]";
+    }
     oss << "]}";
     return oss.str();
 }

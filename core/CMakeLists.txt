@@ -6,6 +6,7 @@ add_library(agroadas_core STATIC
     src/coverage_planner.cpp
     src/task_manager.cpp
     src/protocol.cpp
+    src/tcp_server.cpp
 )
 
 target_include_directories(agroadas_core PUBLIC

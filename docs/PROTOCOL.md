@@ -2,7 +2,7 @@
 
 ## 1. Android Application ↔ C++ Core Protocol (`v1.0`)
 
-Transport: Line-delimited UTF-8 JSON over TCP or WebSocket (default port `8765` on Raspberry Pi 5).
+Transport: Line-delimited UTF-8 JSON over TCP (`build/agroadas_robot_server` ↔ Android `TcpRobotClient`), default port `8765` configured in `config/network.json`.
 
 ### 1.1 Android → C++ Core Commands
 

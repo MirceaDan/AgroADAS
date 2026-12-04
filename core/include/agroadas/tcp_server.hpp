@@ -1,0 +1,95 @@
+#pragma once
+
+#include "agroadas/hardware_abstraction.hpp"
+#include "agroadas/protocol.hpp"
+#include "agroadas/task_manager.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace agroadas {
+
+constexpr uint16_t kDefaultServerPort = 8765;
+
+struct RobotServerConfig {
+    std::string bind_host{"0.0.0.0"};
+    uint16_t port{kDefaultServerPort};
+    ToolType attached_tool{ToolType::MOWER};
+    int telemetry_period_ms{100}; // 10 Hz
+    bool require_comms{true};
+    bool simulated_backend{true};
+    SafetyConfig safety_cfg{};
+    FollowMeConfig follow_cfg{};
+};
+
+/**
+ * Line-delimited UTF-8 JSON TCP server speaking AgroADAS Protocol v1.0.
+ *
+ * Integrates directly with TaskManager, SafetySupervisor, CoveragePlanner,
+ * FollowMeController, and SimulatedVehicleController/SimulatedToolController
+ * (until physical MCU/sensor drivers are connected).
+ */
+class RobotTcpServer {
+public:
+    explicit RobotTcpServer(RobotServerConfig config = {});
+    ~RobotTcpServer();
+
+    RobotTcpServer(const RobotTcpServer&) = delete;
+    RobotTcpServer& operator=(const RobotTcpServer&) = delete;
+
+    // Bind and listen on configured host:port (port 0 selects an ephemeral port).
+    bool start(std::string& out_error);
+
+    // Stop server, trigger safe stop on TaskManager, and close sockets.
+    void stop();
+
+    // Blocking event loop until stop() is called or SIGINT/SIGTERM is received.
+    void run();
+
+    // Single poll + tick iteration (useful for deterministic testing).
+    void pollOnce(int timeout_ms);
+
+    uint16_t boundPort() const { return bound_port_; }
+    bool isRunning() const { return running_.load(); }
+    size_t connectedClientCount() const;
+
+    // Load bind_host / port from a simple JSON config file (e.g. config/network.json).
+    static bool loadNetworkConfigFile(const std::string& path, RobotServerConfig& cfg);
+
+private:
+    struct ClientConn {
+        int fd{-1};
+        std::string read_buffer;
+        TimestampMs last_rx_ms{0};
+    };
+
+    static TimestampMs monotonicNowMs();
+    static bool sendAll(int fd, const std::string& data);
+
+    void acceptPendingClients(TimestampMs now_ms);
+    void readFromClients(TimestampMs now_ms);
+    void handleCommandLine(ClientConn& client, const std::string& line, TimestampMs now_ms);
+    void stepControlLoop(TimestampMs now_ms);
+    void broadcastTelemetry(TimestampMs now_ms);
+    void closeClient(size_t index);
+
+    RobotServerConfig config_;
+    SimulatedVehicleController vehicle_;
+    SimulatedToolController tool_;
+    TaskManager task_manager_;
+
+    int listen_fd_{-1};
+    uint16_t bound_port_{0};
+    std::atomic<bool> running_{false};
+    std::vector<ClientConn> clients_;
+
+    RobotPoseEstimate sim_pose_{};
+    TimestampMs last_tick_ms_{0};
+    TimestampMs last_comms_ms_{0};
+    bool client_ever_connected_{false};
+    double battery_pct_{86.0};
+};
+
+} // namespace agroadas
