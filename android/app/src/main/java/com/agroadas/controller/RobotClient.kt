@@ -44,6 +44,7 @@ class SimulatedRobotBackend : RobotClient {
         ObstacleDto(7.5f, 6.2f, 0.45f)
     )
     private var route: List<Point2D> = emptyList()
+    private var transitRoute: List<Point2D> = emptyList()
     private val trajectory = mutableListOf<Point2D>()
     private var wpIndex: Int = 0
     private var captureState: CaptureState = CaptureState()
@@ -104,7 +105,20 @@ class SimulatedRobotBackend : RobotClient {
             obstacles = obstacles,
             plannedRoute = route,
             completedWaypoints = wpIndex,
-            trajectory = trajectory.toList()
+            trajectory = trajectory.toList(),
+            transitRoute = transitRoute,
+            localization = LocalizationTelemetry(
+                source = "SIMULATED_LOCAL_ODOM",
+                status = "RELATIVE_POSE_2D",
+                valid = true,
+                fresh = true,
+                ageMs = 0L,
+                calibrated = true,
+                hasDistance = false,
+                hasPose2d = true,
+                confidence = 1.0,
+                reason = "Simulated local odometry (not physical RSSI or GPS)"
+            )
         )
     }
 
@@ -113,6 +127,7 @@ class SimulatedRobotBackend : RobotClient {
         task = "FOLLOW_ME"
         state = "ACTIVE"
         route = emptyList()
+        transitRoute = emptyList()
         trajectory.clear()
         trajectory.add(Point2D(x, y))
         wpIndex = 0
@@ -123,48 +138,23 @@ class SimulatedRobotBackend : RobotClient {
         val poly = if (workArea.size >= 3) workArea else listOf(
             Point2D(1f, 1f), Point2D(6f, 1f), Point2D(6f, 5f), Point2D(1f, 5f)
         )
-        val rawMinX = poly.minOf { it.x }
-        val rawMaxX = poly.maxOf { it.x }
-        val rawMinY = poly.minOf { it.y }
-        val rawMaxY = poly.maxOf { it.y }
-        val marginX = ((rawMaxX - rawMinX) * 0.08f).coerceIn(0.1f, 0.35f)
-        val marginY = ((rawMaxY - rawMinY) * 0.08f).coerceIn(0.1f, 0.35f)
-        val minX = rawMinX + marginX
-        val maxX = (rawMaxX - marginX).coerceAtLeast(minX + 0.2f)
-        val minY = rawMinY + marginY
-        val maxY = (rawMaxY - marginY).coerceAtLeast(minY + 0.2f)
-        val step = when (task) {
-            "PLOWING" -> 0.5f
-            "MOWING" -> 0.6f
-            "SNOW_REMOVAL" -> 0.75f
-            else -> 0.6f
+        val plan = PolygonCoveragePlanner.generatePlan(poly, CoveragePlannerConfig.forTask(task))
+        if (!plan.valid || plan.waypoints.isEmpty()) {
+            return
         }
-        val pts = mutableListOf<Point2D>()
-        var yCur = minY
-        var pass = 0
-        while (yCur <= maxY && pts.size < 400) {
-            if (pass % 2 == 0) {
-                pts.add(Point2D(minX, yCur))
-                pts.add(Point2D(maxX, yCur))
-            } else {
-                pts.add(Point2D(maxX, yCur))
-                pts.add(Point2D(minX, yCur))
-            }
-            yCur += step
-            pass++
-        }
-        if (pts.isEmpty()) {
-            pts.add(Point2D(minX, minY))
-            pts.add(Point2D(maxX, maxY))
-        }
-        // Position simulated robot nearby if far away so approach to work area is clearly visible
-        val firstWp = pts.first()
-        if (hypot(firstWp.x - x, firstWp.y - y) > 40f) {
-            x = firstWp.x - 4.0f
-            y = firstWp.y - 3.0f
-        }
+        val pts = plan.toRoutePoints()
+        // Never teleport the robot to the work area; keep its actual simulated pose
+        // and plan a separate transit path from its current pose to the coverage entry point.
+        val transit = PolygonCoveragePlanner.planTransit(
+            localization = currentTelemetry().localization,
+            robotPose = Point2D(x, y),
+            coveragePlan = plan,
+            obstacles = emptyList(),
+            obstacleMapVerified = false
+        )
         this.task = task
         this.state = "ACTIVE"
+        this.transitRoute = if (transit.valid) transit.waypoints else emptyList()
         this.route = pts
         this.trajectory.clear()
         this.trajectory.add(Point2D(x, y))

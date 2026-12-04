@@ -1,7 +1,9 @@
 #pragma once
 
 #include "agroadas/hardware_abstraction.hpp"
+#include "agroadas/preflight_gate.hpp"
 #include "agroadas/protocol.hpp"
+#include "agroadas/rssi_localizer.hpp"
 #include "agroadas/task_manager.hpp"
 
 #include <atomic>
@@ -20,6 +22,11 @@ struct RobotServerConfig {
     int telemetry_period_ms{100}; // 10 Hz
     bool require_comms{true};
     bool simulated_backend{true};
+    std::string rssi_interface{"wlan0"};
+    int rssi_poll_period_ms{500};
+    bool require_rssi_preflight{false}; // Enable on physical Raspberry Pi to enforce server-side RSSI preflight gate
+    RssiCalibrationConfig rssi_cfg{};
+    PreflightConfig preflight_cfg{};
     std::string capture_python_bin{"python3"};
     std::string capture_script_path{"scripts/capture.py"};
     std::string capture_output_dir{"data/captures"};
@@ -117,6 +124,8 @@ private:
     SimulatedVehicleController vehicle_;
     SimulatedToolController tool_;
     TaskManager task_manager_;
+    RssiLocalizer rssi_localizer_;
+    PreflightGate preflight_gate_;
 
     int listen_fd_{-1};
     uint16_t bound_port_{0};
@@ -128,6 +137,7 @@ private:
 
     RobotPoseEstimate sim_pose_{};
     TimestampMs last_tick_ms_{0};
+    TimestampMs last_rssi_poll_ms_{0};
     TimestampMs last_comms_ms_{0};
     bool client_ever_connected_{false};
     double battery_pct_{86.0};

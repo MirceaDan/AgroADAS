@@ -137,7 +137,9 @@ data class TelemetrySnapshot(
     val obstacles: List<ObstacleDto>,
     val plannedRoute: List<Point2D>,
     val completedWaypoints: Int,
-    val trajectory: List<Point2D> = emptyList()
+    val trajectory: List<Point2D> = emptyList(),
+    val transitRoute: List<Point2D> = emptyList(),
+    val localization: LocalizationTelemetry = LocalizationTelemetry()
 )
 
 object ProtocolCodec {
@@ -335,6 +337,32 @@ object ProtocolCodec {
         }
 
         val pose = obj.optJSONObject("pose") ?: return null
+        val locObj = obj.optJSONObject("localization")
+        val localization = if (locObj != null) {
+            LocalizationTelemetry(
+                source = locObj.optString("source", "NONE"),
+                status = locObj.optString("status", "UNAVAILABLE"),
+                valid = locObj.optBoolean("valid", false),
+                fresh = locObj.optBoolean("fresh", false),
+                ageMs = locObj.optLong("age_ms", 0L),
+                calibrated = locObj.optBoolean("calibrated", false),
+                hasDistance = locObj.optBoolean("has_distance", false),
+                distanceMeters = locObj.optDouble("distance_m", 0.0),
+                distanceUncertaintyMeters = locObj.optDouble("distance_uncertainty_m", 0.0),
+                hasPose2d = locObj.optBoolean("has_pose_2d", false),
+                confidence = locObj.optDouble("confidence", 0.0),
+                filteredRssiDbm = locObj.optDouble("filtered_rssi_dbm", 0.0),
+                sampleCount = locObj.optInt("sample_count", 0),
+                interfaceName = locObj.optString("interface", ""),
+                reason = locObj.optString("reason", "")
+            )
+        } else {
+            LocalizationTelemetry(
+                source = "NONE",
+                status = "UNAVAILABLE",
+                reason = "WAITING FOR RSSI MEASUREMENTS"
+            )
+        }
         val battery = obj.optJSONObject("battery")
         val safety = obj.optJSONObject("safety")
         val progress = obj.optJSONObject("work_progress")
@@ -384,7 +412,8 @@ object ProtocolCodec {
             mappedBoundaries = emptyList(),
             obstacles = obstacles,
             plannedRoute = route,
-            completedWaypoints = progress?.optInt("completed_waypoints", 0) ?: 0
+            completedWaypoints = progress?.optInt("completed_waypoints", 0) ?: 0,
+            localization = localization
         )
     }
 }

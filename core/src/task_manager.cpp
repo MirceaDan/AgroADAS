@@ -289,6 +289,7 @@ SystemTelemetry TaskManager::telemetry(TimestampMs now_ms) const {
     t.active_task = active_task_;
     t.task_state = task_state_;
     t.pose = world_model_.pose();
+    t.localization = latest_localization_;
     t.commanded_velocity = vehicle_.lastAppliedCommand();
     t.attached_tool = tool_.attachedTool();
     t.tool_state = tool_.state();

@@ -1,7 +1,9 @@
 #include "agroadas/coverage_planner.hpp"
 #include "agroadas/follow_me.hpp"
 #include "agroadas/hardware_abstraction.hpp"
+#include "agroadas/preflight_gate.hpp"
 #include "agroadas/protocol.hpp"
+#include "agroadas/rssi_localizer.hpp"
 #include "agroadas/safety_supervisor.hpp"
 #include "agroadas/task_manager.hpp"
 #include "../../firmware/mcu_interface.hpp"
@@ -404,6 +406,225 @@ void testAllRestartPreflightRejectionsAndMcuWatchdog() {
     std::cout << "[PASS] testAllRestartPreflightRejectionsAndMcuWatchdog\n";
 }
 
+void testRssiLocalizerStatesFilteringAndCalibration() {
+    RssiCalibrationConfig cfg{};
+    cfg.p0_dbm = -45.0;
+    cfg.path_loss_exponent = 2.0;
+    cfg.d0_m = 1.0;
+    cfg.calibrated = false;
+    cfg.min_samples = 3;
+    cfg.max_age_ms = 2000;
+    cfg.max_rssi_std_dbm = 5.0;
+    cfg.max_distance_uncertainty_m = 4.0;
+
+    RssiLocalizer loc(cfg);
+
+    // 1. Disconnected state
+    auto r_disc = loc.evaluate(1000, false);
+    assert(r_disc.status == LocalizationStatus::DISCONNECTED);
+    assert(!r_disc.has_pose_2d && !r_disc.has_relative_distance);
+
+    // 2. Connected, no RSSI samples -> UNAVAILABLE
+    auto r_unavail = loc.evaluate(1000, true);
+    assert(r_unavail.status == LocalizationStatus::UNAVAILABLE);
+    assert(!r_unavail.has_pose_2d);
+
+    // 3. Uncalibrated model with valid readings -> UNCERTAIN (never fabricates distance)
+    for (int i = 0; i < 4; ++i) {
+        loc.ingestMeasurement(RssiMeasurement{1000 + i * 200, -57.0, true, "wlan0", "iw", ""});
+    }
+    auto r_uncal = loc.evaluate(1800, true);
+    assert(r_uncal.status == LocalizationStatus::UNCERTAIN);
+    assert(!r_uncal.calibrated && !r_uncal.has_pose_2d);
+
+    // 4. Calibrated model with stable readings (~4m: -45 - 20*log10(4) = -57.04 dBm)
+    cfg.calibrated = true;
+    loc.setConfig(cfg);
+    loc.reset();
+    const double noisy[] = {-56.5, -57.5, -57.0, -56.8, -57.2};
+    for (int i = 0; i < 5; ++i) {
+        loc.ingestMeasurement(RssiMeasurement{2000 + i * 200, noisy[i], true, "wlan0", "iw", ""});
+    }
+    auto r_dist = loc.evaluate(2900, true);
+    assert(r_dist.status == LocalizationStatus::RELATIVE_DISTANCE_ONLY);
+    assert(r_dist.has_relative_distance);
+    assert(!r_dist.has_pose_2d); // Single RSSI NEVER fabricates a 2D pose
+    assert(r_dist.estimated_distance_m > 3.2 && r_dist.estimated_distance_m < 4.8);
+    assert(r_dist.confidence > 0.5);
+
+    // 5. Stale measurements -> UNCERTAIN
+    auto r_stale = loc.evaluate(6000, true);
+    assert(r_stale.status == LocalizationStatus::UNCERTAIN);
+    assert(!r_stale.fresh);
+
+    // 6. Invalid out-of-bounds & inconsistent jump sequence -> UNCERTAIN
+    loc.reset();
+    loc.ingestMeasurement(RssiMeasurement{1000, -50.0, true, "wlan0", "iw", ""});
+    loc.ingestMeasurement(RssiMeasurement{1200, -50.5, true, "wlan0", "iw", ""});
+    loc.ingestMeasurement(RssiMeasurement{1400, -50.0, true, "wlan0", "iw", ""});
+    loc.ingestMeasurement(RssiMeasurement{1600, -85.0, true, "wlan0", "iw", ""});
+    loc.ingestMeasurement(RssiMeasurement{1800, -45.0, true, "wlan0", "iw", ""});
+    auto r_jump = loc.evaluate(1900, true);
+    assert(r_jump.status == LocalizationStatus::UNCERTAIN);
+
+    // 7. Parsers for /proc/net/wireless and `iw dev wlan0 link`
+    const std::string proc_sample =
+        "Inter-| sta-|   Quality        |   Discarded packets\n"
+        " face | tus | link level noise |  nwid  crypt   frag\n"
+        " wlan0: 0000   58.  -52.  -256        0      0      0\n";
+    auto m_proc = RssiLocalizer::parseProcNetWireless(proc_sample, "wlan0", 3000);
+    assert(m_proc.available && std::abs(m_proc.rssi_dbm - (-52.0)) < 1e-6);
+
+    const std::string iw_sample =
+        "Connected to aa:bb:cc:dd:ee:ff (on wlan0)\n"
+        "\tSSID: AgroADAS-Hotspot\n"
+        "\tsignal: -61 dBm\n";
+    auto m_iw = RssiLocalizer::parseIwLinkOutput(iw_sample, "wlan0", 3100);
+    assert(m_iw.available && std::abs(m_iw.rssi_dbm - (-61.0)) < 1e-6);
+    auto m_nc = RssiLocalizer::parseIwLinkOutput("Not connected.\n", "wlan0", 3200);
+    assert(!m_nc.available);
+
+    std::cout << "[PASS] testRssiLocalizerStatesFilteringAndCalibration\n";
+}
+
+void testPreflightGateStatesAThroughEAndStopLatch() {
+    PreflightGate gate{};
+    Polygon2D yard{{{0.0, 0.0}, {8.0, 0.0}, {8.0, 6.0}, {0.0, 6.0}}};
+
+    // State A: Disconnected
+    PreflightInput in{};
+    in.robot_connected = false;
+    in.work_area = yard;
+    in.coverage_config = CoverageTaskConfig::PlowingDefault();
+    auto rA = gate.evaluate(in);
+    assert(rA.state == PreflightState::ROBOT_DISCONNECTED && !rA.authorized_to_start);
+
+    // State B: Connected, localization unavailable
+    in.robot_connected = true;
+    in.localization.status = LocalizationStatus::UNAVAILABLE;
+    auto rB = gate.evaluate(in);
+    assert(rB.state == PreflightState::ROBOT_POSITION_UNKNOWN && !rB.authorized_to_start);
+
+    // State C: RSSI uncertain / stale
+    in.localization.status = LocalizationStatus::UNCERTAIN;
+    in.localization.fresh = false;
+    auto rC = gate.evaluate(in);
+    assert(rC.state == PreflightState::LOCALIZATION_UNCERTAIN && !rC.authorized_to_start);
+
+    // State D (scalar RSSI + phone GPS triangle inequality > 10m)
+    in.localization.status = LocalizationStatus::RELATIVE_DISTANCE_ONLY;
+    in.localization.measurement_valid = true;
+    in.localization.fresh = true;
+    in.localization.calibrated = true;
+    in.localization.has_relative_distance = true;
+    in.localization.estimated_distance_m = 2.0; // Robot right next to phone
+    in.localization.distance_uncertainty_m = 0.5;
+    in.localization.confidence = 0.85;
+    in.localization.has_pose_2d = false;
+    in.phone_context.phone_gps_available = true;
+    in.phone_context.phone_to_work_area_min_m = 25.0; // Phone is 25m away from work area!
+    in.phone_context.phone_to_work_area_max_m = 33.0;
+    in.phone_context.phone_gps_uncertainty_m = 2.0;
+    auto rD_scalar = gate.evaluate(in);
+    assert(rD_scalar.state == PreflightState::ROBOT_OUTSIDE_WORK_ZONE && !rD_scalar.authorized_to_start);
+
+    // Scalar RSSI within 10m still cannot authorize autonomous work without a 2D pose
+    in.phone_context.phone_to_work_area_min_m = 1.0;
+    in.phone_context.phone_to_work_area_max_m = 9.0;
+    auto r_no_pose = gate.evaluate(in);
+    assert(r_no_pose.state == PreflightState::TRANSIT_NOT_AVAILABLE && !r_no_pose.authorized_to_start);
+
+    // State D (2D pose > 10m outside work area)
+    in.localization.status = LocalizationStatus::RELATIVE_POSE_2D;
+    in.localization.has_pose_2d = true;
+    in.localization.relative_pose = {-15.0, 2.0, 0.0};
+    auto rD_2d = gate.evaluate(in);
+    assert(rD_2d.state == PreflightState::ROBOT_OUTSIDE_WORK_ZONE && !rD_2d.authorized_to_start);
+
+    // State E: Valid 2D pose inside 10m + verified obstacle map -> READY FOR USER AUTHORIZATION
+    in.localization.relative_pose = {-2.0, 2.0, 0.0};
+    in.obstacle_map_verified = true;
+    auto rE = gate.evaluate(in);
+    assert(rE.state == PreflightState::READY_FOR_USER_AUTHORIZATION && rE.authorized_to_start);
+    assert(rE.transit_plan.valid && rE.transit_plan.executable);
+    for (const auto& twp : rE.transit_plan.waypoints) {
+        assert(!twp.tool_active); // Tool MUST remain disengaged during transit
+    }
+
+    // STOP latch overrides everything
+    in.stop_latched = true;
+    auto rStop = gate.evaluate(in);
+    assert(!rStop.authorized_to_start);
+
+    std::cout << "[PASS] testPreflightGateStatesAThroughEAndStopLatch\n";
+}
+
+void testPolygonCoverageConcaveElongatedInvalidAndTransit() {
+    CoveragePlanner planner;
+    auto cfg = CoverageTaskConfig::PlowingDefault();
+
+    // 1. Elongated diagonal garden polygon (like real field test)
+    Polygon2D elongated{{{0.0, 0.0}, {14.0, 4.0}, {13.0, 7.0}, {-1.0, 3.0}}};
+    auto p_elong = planner.generatePlan(elongated, cfg);
+    assert(p_elong.valid && p_elong.total_passes >= 3);
+    for (const auto& wp : p_elong.waypoints) {
+        if (wp.tool_active) {
+            assert(CoveragePlanner::isPointInsidePolygon({wp.x, wp.y}, elongated, cfg.boundary_tolerance_m));
+        }
+    }
+
+    // 2. Concave U-shaped polygon: must NEVER generate work waypoints across the exterior bay!
+    Polygon2D concave_u{{
+        {0.0, 0.0}, {10.0, 0.0}, {10.0, 8.0}, {7.0, 8.0},
+        {7.0, 3.0}, {3.0, 3.0}, {3.0, 8.0}, {0.0, 8.0}
+    }};
+    auto p_conc = planner.generatePlan(concave_u, cfg);
+    assert(p_conc.valid && p_conc.total_passes >= 6);
+    for (const auto& wp : p_conc.waypoints) {
+        if (wp.tool_active) {
+            assert(CoveragePlanner::isPointInsidePolygon({wp.x, wp.y}, concave_u, cfg.boundary_tolerance_m));
+            // Exterior bay is x in (3.1, 6.9), y in (3.1, 8.0)
+            const bool in_exterior_bay = (wp.x > 3.1 && wp.x < 6.9 && wp.y > 3.1);
+            assert(!in_exterior_bay);
+        }
+    }
+
+    // 3. Irregular pentagon
+    Polygon2D irreg{{{0.0, 1.0}, {5.0, 0.0}, {9.0, 3.5}, {6.0, 7.0}, {1.0, 5.5}}};
+    auto p_irreg = planner.generatePlan(irreg, cfg);
+    assert(p_irreg.valid);
+    for (const auto& wp : p_irreg.waypoints) {
+        if (wp.tool_active) {
+            assert(CoveragePlanner::isPointInsidePolygon({wp.x, wp.y}, irreg, cfg.boundary_tolerance_m));
+        }
+    }
+
+    // 4. Empty, degenerate, and self-intersecting polygons must fail explicitly
+    assert(!planner.generatePlan(Polygon2D{}, cfg).valid);
+    assert(!planner.generatePlan(Polygon2D{{{0.0, 0.0}, {5.0, 0.0}, {10.0, 0.0}}}, cfg).valid);
+    assert(!planner.generatePlan(Polygon2D{{{0.0, 0.0}, {6.0, 6.0}, {6.0, 0.0}, {0.0, 6.0}}}, cfg).valid);
+
+    // 5. Infeasible turning constraint must return explicit planning failure
+    auto tight_turn = cfg;
+    tight_turn.min_turn_radius_m = 5.0; // 10m turning diameter > 3m narrow strip
+    Polygon2D narrow{{{0.0, 0.0}, {12.0, 0.0}, {12.0, 3.0}, {0.0, 3.0}}};
+    auto p_turn_fail = planner.generatePlan(narrow, tight_turn);
+    assert(!p_turn_fail.valid && p_turn_fail.error_message.find("turning") != std::string::npos);
+
+    // 6. Transit blocked by obstacle fails cleanly
+    LocalizationResult loc2d{};
+    loc2d.status = LocalizationStatus::RELATIVE_POSE_2D;
+    loc2d.has_pose_2d = true;
+    loc2d.relative_pose = {-4.0, 1.0, 0.0};
+    std::vector<Obstacle2D> blockers{Obstacle2D{{(loc2d.relative_pose.x + p_elong.entry_point.x) * 0.5,
+                                                 (loc2d.relative_pose.y + p_elong.entry_point.y) * 0.5},
+                                                0.8, 0.95, 1000}};
+    auto blocked_transit = planner.planTransit(loc2d, p_elong, blockers, true);
+    assert(!blocked_transit.valid && !blocked_transit.executable);
+
+    std::cout << "[PASS] testPolygonCoverageConcaveElongatedInvalidAndTransit\n";
+}
+
 } // namespace
 
 int main() {
@@ -414,6 +635,9 @@ int main() {
     testProtocolRoundTripAndChecksum();
     testStopOverridesEveryTaskAndBlocksAutoRestart();
     testAllRestartPreflightRejectionsAndMcuWatchdog();
+    testRssiLocalizerStatesFilteringAndCalibration();
+    testPreflightGateStatesAThroughEAndStopLatch();
+    testPolygonCoverageConcaveElongatedInvalidAndTransit();
     std::cout << "\nALL C++ CORE & SAFETY TESTS PASSED.\n";
     return 0;
 }

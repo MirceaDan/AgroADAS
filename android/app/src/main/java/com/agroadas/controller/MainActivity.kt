@@ -115,6 +115,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private var googleMap: GoogleMap? = null
     private var workAreaPolygon: Polygon? = null
     private var plannedRoutePolyline: Polyline? = null
+    private var transitRoutePolyline: Polyline? = null
     private var trajectoryPolyline: Polyline? = null
     private var robotMarker: Marker? = null
     private var lastUserLocation: GeoPoint? = null
@@ -306,10 +307,30 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
         findViewById<Button>(R.id.btnStart).setOnClickListener {
             val selected = tasks[spinnerTask.selectedItemPosition]
+            val telemetry = client.currentTelemetry()
             if (selected == "FOLLOW_ME") {
+                if (usingTcp && !telemetry.connected) {
+                    tvWorkAreaSummary.text = "Preflight Blocked: ROBOT DISCONNECTED"
+                    return@setOnClickListener
+                }
                 client.startFollowMe()
             } else {
                 val metricPoly = activeMetricWorkArea()
+                if (usingTcp) {
+                    val report = evaluateCurrentPreflight(telemetry, metricPoly, selected)
+                    if (!report.authorizedToStart) {
+                        tvWorkAreaSummary.text = "Preflight Blocked: ${report.statusBanner} — ${report.detail}"
+                        return@setOnClickListener
+                    }
+                } else {
+                    val covCheck = PolygonCoveragePlanner.generatePlan(
+                        metricPoly, CoveragePlannerConfig.forTask(selected)
+                    )
+                    if (!covCheck.valid) {
+                        tvWorkAreaSummary.text = "Invalid Work Area: ${covCheck.error}"
+                        return@setOnClickListener
+                    }
+                }
                 client.startCoverage(selected, metricPoly)
             }
         }
@@ -735,9 +756,40 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
     private fun currentRobotPositionSource(t: TelemetrySnapshot): RobotPositionSource = when {
         !usingTcp -> RobotPositionSource.SIMULATED
-        t.connected && t.scaleMode == "METRIC" -> RobotPositionSource.LOCAL_ODOMETRY_ANCHORED
+        t.connected && t.localization.hasPose2d && t.localization.status == "RELATIVE_POSE_2D" ->
+            RobotPositionSource.LOCAL_ODOMETRY_ANCHORED
         else -> RobotPositionSource.UNKNOWN
     }
+
+    private fun buildPhoneWorkAreaContext(workAreaMetric: List<Point2D>): PhoneWorkAreaContext {
+        val phoneGeo = lastUserLocation
+        if (phoneGeo == null || !mapControllerState.hasValidLocationFix || workAreaMetric.size < 3) {
+            return PhoneWorkAreaContext(phoneGpsAvailable = false)
+        }
+        val phoneLocal = geoAnchor.geoToLocal(phoneGeo)
+        val minDist = PolygonCoveragePlanner.distancePointToPolygon(phoneLocal, workAreaMetric)
+        val maxDist = workAreaMetric.maxOf {
+            kotlin.math.hypot((it.x - phoneLocal.x).toDouble(), (it.y - phoneLocal.y).toDouble())
+        }
+        return PhoneWorkAreaContext(
+            phoneGpsAvailable = true,
+            phoneToWorkAreaMinM = minDist,
+            phoneToWorkAreaMaxM = maxDist,
+            phoneGpsUncertaintyM = mapControllerState.gpsAccuracyMeters?.toDouble() ?: 5.0
+        )
+    }
+
+    private fun evaluateCurrentPreflight(
+        t: TelemetrySnapshot,
+        workAreaMetric: List<Point2D>,
+        task: String
+    ): PreflightReport = PreflightGate.evaluate(
+        telemetry = t,
+        workAreaMetric = workAreaMetric,
+        task = task,
+        phoneContext = buildPhoneWorkAreaContext(workAreaMetric),
+        obstacleMapVerified = false
+    )
 
     private fun refreshMapUi() {
         tvMapStatusBanner.text = mapControllerState.statusBanner
@@ -815,7 +867,15 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         }
 
         plannedRoutePolyline?.remove()
+        transitRoutePolyline?.remove()
         trajectoryPolyline?.remove()
+        if (t.transitRoute.size >= 2) {
+            val geoTransit = workAreaSession.localRouteToGeo(t.transitRoute, geoAnchor)
+                .map { LatLng(it.lat, it.lng) }
+            transitRoutePolyline = gMap.addPolyline(
+                PolylineOptions().addAll(geoTransit).color(Color.rgb(255, 183, 77)).width(6f)
+            )
+        }
         if (t.plannedRoute.size >= 2) {
             val geoRoute = workAreaSession.localRouteToGeo(t.plannedRoute, geoAnchor)
                 .map { LatLng(it.lat, it.lng) }
@@ -980,22 +1040,32 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             missionActive = t.state == "ACTIVE"
         )
 
+        val activeTaskForPreflight = tasks.getOrElse(spinnerTask.selectedItemPosition) { "PLOWING" }
+        val preflightReport = evaluateCurrentPreflight(t, activeMetricWorkArea(), activeTaskForPreflight)
+        val preflightDiag = PreflightGate.formatCompactDiagnostics(t, preflightReport)
+
         tvDetailedTelemetry.text = String.format(
             Locale.US,
             "Backend:   %s (%s)\n" +
                 "Task:      %s | State: %s\n" +
-                "Pose:      x=%.2fm y=%.2fm yaw=%.2frad (%s)\n" +
+                "Pose:      %s\n" +
                 "Battery:   %s\n" +
                 "Safety:    stopLatched=%s source=%s fault=%s\n" +
                 "Progress:  %.1f%% (%d/%d waypoints)\n" +
-                "Obstacles: %d",
+                "Obstacles: %d\n" +
+                "--- Robot Localization & Preflight ---\n%s",
             t.backendLabel, if (t.connected) "ONLINE" else "OFFLINE",
             t.task, t.state,
-            t.x, t.y, t.yawRad, t.scaleMode,
+            if (currentRobotPositionSource(t) == RobotPositionSource.UNKNOWN) {
+                "UNKNOWN (no valid 2D pose)"
+            } else {
+                String.format(Locale.US, "x=%.2fm y=%.2fm yaw=%.2frad (%s)", t.x, t.y, t.yawRad, t.scaleMode)
+            },
             summary.batteryLabel,
             t.stopLatched, t.stopSource, t.faultCode,
             t.progressPercent, t.completedWaypoints, t.plannedRoute.size,
-            t.obstacles.size
+            t.obstacles.size,
+            preflightDiag
         )
 
         robotMapView.updateTelemetry(t)

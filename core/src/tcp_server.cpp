@@ -213,7 +213,9 @@ RobotTcpServer::RobotTcpServer(RobotServerConfig config)
     : config_(std::move(config)),
       vehicle_(1.2, 1.0),
       tool_(config_.attached_tool, 300),
-      task_manager_(vehicle_, tool_, config_.safety_cfg, config_.follow_cfg) {
+      task_manager_(vehicle_, tool_, config_.safety_cfg, config_.follow_cfg),
+      rssi_localizer_(config_.rssi_cfg),
+      preflight_gate_(config_.preflight_cfg) {
     sim_pose_.pose = {0.5, 0.5, 0.0};
     sim_pose_.scale_mode = ScaleMode::METRIC;
     sim_pose_.valid = true;
@@ -472,6 +474,22 @@ void RobotTcpServer::handleCommandLine(ClientConn& client, const std::string& li
 
         case AndroidCommandType::START_COVERAGE: {
             auto cov_cfg = configForTask(cmd.task_type);
+            if (config_.require_rssi_preflight) {
+                PreflightInput p_in{};
+                p_in.robot_connected = !clients_.empty();
+                p_in.stop_latched = task_manager_.safety().isStopLatched();
+                p_in.fault_active = task_manager_.safety().isFaultActive();
+                p_in.localization = rssi_localizer_.evaluate(now_ms, p_in.robot_connected);
+                p_in.work_area = cmd.work_area;
+                p_in.coverage_config = cov_cfg;
+                p_in.obstacle_map_verified = false;
+                const PreflightReport report = preflight_gate_.evaluate(p_in);
+                if (!report.authorized_to_start) {
+                    ok = false;
+                    err = report.status_banner + ": " + report.detail;
+                    break;
+                }
+            }
             ok = task_manager_.selectAndStartCoverageTask(cmd.task_type, cmd.work_area, cov_cfg, now_ms, err);
             break;
         }
@@ -1032,6 +1050,15 @@ void RobotTcpServer::stepControlLoop(TimestampMs now_ms) {
 
     const bool comms_req = config_.require_comms &&
                            (client_ever_connected_ || task_manager_.taskState() == TaskState::ACTIVE);
+
+    if (last_rssi_poll_ms_ == 0 || (now_ms - last_rssi_poll_ms_) >= config_.rssi_poll_period_ms) {
+        last_rssi_poll_ms_ = now_ms;
+        if (!config_.rssi_interface.empty()) {
+            RssiMeasurement m = RssiLocalizer::readLinuxWifiRssi(config_.rssi_interface, now_ms);
+            rssi_localizer_.ingestMeasurement(m);
+        }
+    }
+    task_manager_.setLocalizationResult(rssi_localizer_.evaluate(now_ms, !clients_.empty()));
 
     task_manager_.step(now_ms, sensors, sim_pose_, perception, last_comms_ms_, comms_req);
 

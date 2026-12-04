@@ -23,6 +23,10 @@ void printUsage(const char* prog) {
         << "  --port <port>        TCP port (default: 8765, or AGROADAS_PORT env var; 0 = ephemeral)\n"
         << "  --tool <type>        Simulated attached tool: mower | plow | snow_plow (default: mower)\n"
         << "  --comms-timeout <ms> Comms watchdog timeout in ms (default: 2000)\n"
+        << "  --rssi-interface <i> Linux Wi-Fi interface for RSSI polling (default: wlan0)\n"
+        << "  --rssi-calibration <p> Path to calibrated log-distance JSON model\n"
+        << "  --require-rssi-preflight Enforce RSSI/localization preflight gate on START_COVERAGE\n"
+        << "  --max-approach-m <m> Max approach distance threshold in meters (default: 10.0)\n"
         << "  --capture-script <p> Path to capture.py script (default: scripts/capture.py)\n"
         << "  --capture-dir <dir>  Output directory for captured images/videos (default: data/captures)\n"
         << "  --capture-timeout-ms <ms> Capture subprocess timeout in ms (default: 15000)\n"
@@ -72,6 +76,17 @@ int main(int argc, char** argv) {
             }
         } else if (arg == "--comms-timeout" && i + 1 < argc) {
             cfg.safety_cfg.comms_timeout_ms = std::atoll(argv[++i]);
+        } else if (arg == "--rssi-interface" && i + 1 < argc) {
+            cfg.rssi_interface = argv[++i];
+        } else if (arg == "--rssi-calibration" && i + 1 < argc) {
+            const std::string cal_path = argv[++i];
+            if (!agroadas::RssiLocalizer::loadCalibrationJson(cal_path, cfg.rssi_cfg)) {
+                std::cerr << "Warning: could not load RSSI calibration JSON: " << cal_path << "\n";
+            }
+        } else if (arg == "--require-rssi-preflight") {
+            cfg.require_rssi_preflight = true;
+        } else if (arg == "--max-approach-m" && i + 1 < argc) {
+            cfg.preflight_cfg.max_approach_distance_m = std::atof(argv[++i]);
         } else if (arg == "--capture-script" && i + 1 < argc) {
             cfg.capture_script_path = argv[++i];
         } else if (arg == "--capture-dir" && i + 1 < argc) {

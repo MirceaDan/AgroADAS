@@ -3,6 +3,7 @@
 #include "agroadas/coverage_planner.hpp"
 #include "agroadas/follow_me.hpp"
 #include "agroadas/hardware_abstraction.hpp"
+#include "agroadas/rssi_localizer.hpp"
 #include "agroadas/safety_supervisor.hpp"
 #include "agroadas/sensors.hpp"
 #include "agroadas/world_model.hpp"
@@ -16,6 +17,7 @@ struct SystemTelemetry {
     TaskType active_task{TaskType::NONE};
     TaskState task_state{TaskState::IDLE};
     RobotPoseEstimate pose{};
+    LocalizationResult localization{};
     VelocityCommand commanded_velocity{};
     ToolType attached_tool{ToolType::NONE};
     ToolState tool_state{ToolState::SAFE_STOPPED};
@@ -62,6 +64,9 @@ public:
               TimestampMs last_comms_ms,
               bool comms_required);
 
+    void setLocalizationResult(const LocalizationResult& loc) { latest_localization_ = loc; }
+    const LocalizationResult& localizationResult() const { return latest_localization_; }
+
     const WorldModel& worldModel() const { return world_model_; }
     const SafetySupervisor& safety() const { return safety_; }
     const CoveragePlan& activePlan() const { return active_plan_; }
@@ -93,6 +98,7 @@ private:
     bool last_hw_estop_{false};
     TimestampMs last_comms_ms_{0};
     bool last_comms_required_{false};
+    LocalizationResult latest_localization_{};
 };
 
 } // namespace agroadas

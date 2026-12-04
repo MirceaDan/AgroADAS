@@ -3,7 +3,9 @@ add_library(agroadas_core STATIC
     src/world_model.cpp
     src/safety_supervisor.cpp
     src/follow_me.cpp
+    src/rssi_localizer.cpp
     src/coverage_planner.cpp
+    src/preflight_gate.cpp
     src/task_manager.cpp
     src/protocol.cpp
     src/tcp_server.cpp

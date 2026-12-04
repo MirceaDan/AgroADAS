@@ -68,7 +68,7 @@ Example:
 
 ### 1.3 C++ Core → Android Telemetry
 
-Published at 10 Hz:
+Published at 10 Hz (with additive `localization` object for RSSI/localization diagnostics):
 ```json
 {
   "protocol_version": "1.0",
@@ -76,6 +76,23 @@ Published at 10 Hz:
   "task": "MOWING",
   "state": "ACTIVE",
   "pose": {"x": 0.498, "y": 0.042, "yaw": 1.530, "scale_mode": "METRIC", "valid": true},
+  "localization": {
+    "source": "WIFI_RSSI",
+    "status": "RELATIVE_DISTANCE_ONLY",
+    "valid": true,
+    "fresh": true,
+    "age_ms": 120,
+    "calibrated": true,
+    "has_distance": true,
+    "distance_m": 4.200,
+    "distance_uncertainty_m": 0.850,
+    "has_pose_2d": false,
+    "confidence": 0.780,
+    "filtered_rssi_dbm": -57.400,
+    "sample_count": 7,
+    "interface": "wlan0",
+    "reason": "Valid scalar RSSI distance only; 2D robot pose/bearing not observable from single RSSI link"
+  },
   "velocity": {"linear_mps": 0.500, "angular_radps": 0.000},
   "tool": {"type": "MOWER", "state": "ACTIVE"},
   "battery": {"percent": 86.0, "voltage_v": 24.6, "valid": true},
@@ -84,6 +101,13 @@ Published at 10 Hz:
   "obstacles": [{"x": 2.4, "y": 1.1, "r": 0.35}]
 }
 ```
+
+Localization statuses (`localization.status`) are never conflated:
+- `DISCONNECTED` — no active robot link.
+- `UNAVAILABLE` — connected, no usable RSSI samples available.
+- `UNCERTAIN` — RSSI samples are stale, noisy, uncalibrated, or inconsistent.
+- `RELATIVE_DISTANCE_ONLY` — calibrated scalar phone-to-robot distance + uncertainty only (`has_pose_2d: false`).
+- `RELATIVE_POSE_2D` — valid 2D relative pose supported by multi-observation geometry.
 
 ---
 

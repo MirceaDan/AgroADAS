@@ -1,9 +1,6 @@
-
 # AgroADAS — Autonomous Garden Tractor Platform
 
 AgroADAS is an autonomous agricultural / garden tractor software stack combining a C++ safety-supervised robot core (for Raspberry Pi), a Python perception/mapping/RSSI-ranging suite, an Android controller application, and a Docker-based CUDA/Android build & verification environment.
-<img width="1280" height="719" alt="1783710118904" src="https://github.com/user-attachments/assets/30ca740c-03c3-47bd-9b61-210f591510fa" />
-
 
 ---
 
@@ -52,14 +49,12 @@ Required Google Cloud Console configuration:
   - Still supports `CAPTURE_IMAGE` / `FETCH_IMAGE` for backward compatibility.
   - Full wire specification: see [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
-### 4. Experimental RSSI-Based Wi-Fi Distance Estimation
-- Located in `localization/rssi_ranging/` with unit tests in `tests/python/test_rssi_ranging.py`.
-- Based on **Salomon et al., *Comparison of Channel State Information driven and RSSI-based WiFi Distance Estimation*, EWSN 2021** (benchmark reference: 2.87 m outdoor median error on Raspberry Pi 4B).
-- Provides a dedicated interface (`RssiRangingEstimator`) supporting:
-  - Linux Wi-Fi RSSI probing (`iw`/`iwconfig`/`/proc/net/wireless`) without inventing values when unavailable.
-  - Timestamped sample logging, labelled calibration collection, and log-distance path-loss calibration.
-  - Sliding-median baseline and 1D Kalman filtering, exposing distance, variance/uncertainty, sample count, and status.
-  - Coarse initial proximity assistance only — strictly decoupled from autonomous navigation and never interpreted as a 2D position or bearing.
+### 4. RSSI-Based Relative Localization, Preflight Safety Gate & Polygon-Constrained Coverage
+- **No GNSS on Tractor:** Relative localization uses the Raspberry Pi's existing onboard Wi-Fi interface (`wlan0` via `/proc/net/wireless` + `iw dev wlan0 link` fallback in `core/src/rssi_localizer.cpp` and `localization/rssi_ranging/`).
+- **Explicit 5-State Localization Model:** Distinguishes `DISCONNECTED`, `UNAVAILABLE`, `UNCERTAIN`, `RELATIVE_DISTANCE_ONLY` (calibrated scalar distance + uncertainty, `has_pose_2d = false`), and `RELATIVE_POSE_2D` (only when supported by multi-observation geometry). Never fabricates 2D coordinates from a single RSSI reading.
+- **Preflight Safety Gate (`core/src/preflight_gate.cpp`, `android/.../PreflightGate.kt`):** Enforces States A–E (`ROBOT DISCONNECTED`, `ROBOT POSITION UNKNOWN`, `LOCALIZATION UNCERTAIN`, `ROBOT OUTSIDE WORK ZONE` with configurable 10 m approach threshold accounting for phone-to-work-area geometry + uncertainties, `TRANSIT PATH NOT AVAILABLE`, and `READY FOR USER AUTHORIZATION`).
+- **Polygon-Constrained Coverage & Separate Transit Planning (`core/src/coverage_planner.cpp`, `android/.../PolygonCoveragePlanner.kt`):** Uses even-odd scanline polygon clipping supporting convex, elongated, concave, and irregular polygons, rejects self-intersecting/degenerate polygons and infeasible turns, verifies every active work waypoint stays inside the polygon, and keeps transit planning (tool always disengaged) strictly separate from coverage planning.
+- **Physical Raspberry Pi Test Procedure:** See [`docs/RSSI_PHYSICAL_TEST_PROCEDURE.md`](docs/RSSI_PHYSICAL_TEST_PROCEDURE.md) for the 10-step field calibration and verification procedure (no motor actuation required).
 
 ---
 
