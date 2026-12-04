@@ -225,6 +225,39 @@
                 android:textColor="#90A4AE"
                 android:textSize="11sp" />
 
+            <LinearLayout
+                android:id="@+id/locationActionRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="#2A2212"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="8dp"
+                android:paddingVertical="5dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tvLocationActionMessage"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Location service (GPS) is disabled."
+                    android:textColor="#FFE082"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnEnableLocationSettings"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="8dp"
+                    android:backgroundTint="#E65100"
+                    android:text="Enable GPS"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
             <FrameLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"

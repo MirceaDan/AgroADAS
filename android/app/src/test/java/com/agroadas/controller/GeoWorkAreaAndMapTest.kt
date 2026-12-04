@@ -192,4 +192,89 @@ class GeoWorkAreaAndMapTest {
         assertEquals(4, restored!!.vertices.size)
         assertEquals(areaM2, restored.areaSqMeters, 1.0)
     }
+
+    @Test
+    fun locationSixStateLifecycleHandlesDisabledServiceInvalidFixesAndRuntimeRevocation() {
+        val state = MapControllerState(apiKeyConfigured = true, playServicesAvailable = true)
+        assertEquals(LocationServiceState.PERMISSION_NOT_REQUESTED, state.locationState)
+        assertFalse(state.shouldShowEnableLocationAction())
+
+        // 1. Permission denied
+        state.onLocationPermissionResult(false)
+        assertEquals(LocationServiceState.PERMISSION_DENIED, state.locationState)
+        assertTrue(state.shouldShowPermissionSettingsAction())
+        assertFalse(state.shouldShowEnableLocationAction())
+
+        // 2. Permission granted, but device Location Service (GPS) is OFF
+        state.syncPermissionAndServiceState(permissionGranted = true, serviceEnabled = false)
+        assertEquals(LocationServiceState.LOCATION_SERVICE_DISABLED, state.locationState)
+        assertTrue(state.shouldShowEnableLocationAction())
+        assertFalse(state.hasValidLocationFix)
+        assertTrue(state.gpsAccuracyLabel().contains("OFF", ignoreCase = true))
+
+        // Offering settings prompt is tracked so the app does not nag repeatedly
+        state.markLocationSettingsPromptOffered()
+        assertTrue(state.locationSettingsPromptOffered)
+
+        // 3. Returning from Android Location Settings with GPS ON -> WAITING_FOR_FIX
+        state.syncPermissionAndServiceState(permissionGranted = true, serviceEnabled = true)
+        assertEquals(LocationServiceState.WAITING_FOR_FIX, state.locationState)
+        assertFalse(state.shouldShowEnableLocationAction())
+        assertFalse(state.locationSettingsPromptOffered)
+
+        // 4. Invalid/degenerate fixes must be ignored
+        state.onGpsFixUpdated(Double.NaN, 23.6, 5.0f)
+        state.onGpsFixUpdated(95.0, 23.6, 5.0f)
+        state.onGpsFixUpdated(46.77, 23.62, -1.0f)
+        assertEquals(LocationServiceState.WAITING_FOR_FIX, state.locationState)
+        assertFalse(state.hasValidLocationFix)
+
+        // 5. Valid fix arrives -> FIX_AVAILABLE
+        state.onGpsFixUpdated(46.7712, 23.6236, 4.5f)
+        assertEquals(LocationServiceState.FIX_AVAILABLE, state.locationState)
+        assertTrue(state.hasValidLocationFix)
+        assertTrue(state.isGpsAccuracySufficient)
+
+        // 6. Permission revoked while running -> PERMISSION_REVOKED and clears stale fix
+        state.syncPermissionAndServiceState(permissionGranted = false, serviceEnabled = true)
+        assertEquals(LocationPermissionState.REVOKED, state.locationPermission)
+        assertEquals(LocationServiceState.PERMISSION_REVOKED, state.locationState)
+        assertFalse(state.hasValidLocationFix)
+        assertTrue(state.shouldShowPermissionSettingsAction())
+        assertTrue(state.gpsAccuracyLabel().contains("revoked", ignoreCase = true))
+    }
+
+    @Test
+    fun tileLoadWatchdogDistinguishesBlankTilesFromLoadedTilesAndOfflineState() {
+        val state = MapControllerState(apiKeyConfigured = true, playServicesAvailable = true)
+        state.updateDiagnosticsContext(
+            rendererName = "LATEST",
+            networkAvailable = true,
+            signingSha1 = "D3:A7:FD:0E:DF:6F:A3:BC:11:CE:5C:3B:0E:02:4A:30:12:69:52:38"
+        )
+        state.onGoogleMapReady()
+        assertTrue(state.mapInitialized)
+        assertFalse(state.mapTilesLoaded)
+
+        // Online but tiles never loaded -> blank tile diagnostic
+        state.onGoogleMapTileLoadTimeout(networkAvailable = true)
+        assertTrue(state.tileLoadTimedOut)
+        assertTrue(state.statusBanner.contains("BLANK MAP TILES", ignoreCase = true))
+        val diag = state.diagnosticsSummary()
+        assertTrue(diag.contains("D3:A7:FD:0E"))
+        assertTrue(diag.contains("Google Maps Android API"))
+
+        // Offline timeout reports network cause
+        val offlineState = MapControllerState(apiKeyConfigured = true, playServicesAvailable = true)
+        offlineState.onGoogleMapReady()
+        offlineState.onGoogleMapTileLoadTimeout(networkAvailable = false)
+        assertTrue(offlineState.statusBanner.contains("OFFLINE", ignoreCase = true))
+
+        // When tiles actually load, banner clears timeout and switching layers works
+        state.onGoogleMapTilesLoaded()
+        assertTrue(state.mapTilesLoaded)
+        assertFalse(state.tileLoadTimedOut)
+        assertEquals(MapLayerStyle.STANDARD, state.toggleLayerStyle())
+        assertTrue(state.statusBanner.contains("STANDARD"))
+    }
 }

@@ -2,12 +2,21 @@ package com.agroadas.controller
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Point
+import android.location.Location
+import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
+import android.util.Log
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -23,10 +32,14 @@ import androidx.core.content.ContextCompat
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.maps.CameraUpdateFactory
 import com.google.android.gms.maps.GoogleMap
+import com.google.android.gms.maps.MapsInitializer
 import com.google.android.gms.maps.OnMapReadyCallback
 import com.google.android.gms.maps.SupportMapFragment
 import com.google.android.gms.maps.model.BitmapDescriptorFactory
@@ -38,6 +51,7 @@ import com.google.android.gms.maps.model.PolygonOptions
 import com.google.android.gms.maps.model.Polyline
 import com.google.android.gms.maps.model.PolylineOptions
 import java.io.File
+import java.security.MessageDigest
 import java.util.Locale
 
 class MainActivity : AppCompatActivity(), OnMapReadyCallback {
@@ -83,6 +97,9 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     // Map widgets & state
     private lateinit var tvMapStatusBanner: TextView
     private lateinit var tvMapGpsLegend: TextView
+    private lateinit var locationActionRow: LinearLayout
+    private lateinit var tvLocationActionMessage: TextView
+    private lateinit var btnEnableLocationSettings: Button
     private lateinit var googleMapContainer: FrameLayout
     private lateinit var mapDrawingOverlay: MapDrawingOverlayView
     private lateinit var robotMapView: RobotMapView
@@ -101,9 +118,33 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private var trajectoryPolyline: Polyline? = null
     private var robotMarker: Marker? = null
     private var lastUserLocation: GeoPoint? = null
+    private var hasCenteredOnUserFix = false
     private var mapFragmentAttached = false
+    private var locationUpdatesActive = false
     private lateinit var fusedLocationClient: FusedLocationProviderClient
     private lateinit var workAreaStorageFile: File
+
+    private val locationCallback = object : LocationCallback() {
+        override fun onLocationResult(result: LocationResult) {
+            handleNewLocation(result.lastLocation, recenterIfFirst = true)
+        }
+    }
+
+    private val tileLoadWatchdogRunnable = Runnable {
+        if (mapControllerState.mode == MapRenderMode.GOOGLE_MAPS && !mapControllerState.mapTilesLoaded) {
+            val online = isNetworkConnected()
+            mapControllerState.onGoogleMapTileLoadTimeout(online)
+            Log.w(
+                MAP_DIAG_TAG,
+                "Google Maps tile-load watchdog fired after ${TILE_WATCHDOG_MS}ms " +
+                    "(online=$online, renderer=${mapControllerState.mapsRendererName}, " +
+                    "pkg=$packageName, sha1=${mapControllerState.runtimeSigningSha1}). " +
+                    "Inspect Logcat tag 'Google Maps Android API' for authorization/billing/restriction errors."
+            )
+            refreshMapUi()
+            refreshSettingsDiagnostics()
+        }
+    }
 
     // Camera / Video recording widgets
     private lateinit var tvRecordingStatus: TextView
@@ -125,10 +166,9 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         mapControllerState.onLocationPermissionResult(granted)
-        if (granted) {
-            enableMyLocationAndCenter()
-        }
+        syncLocationStateAndAcquire(requestPermissionIfNeeded = false)
         refreshMapUi()
+        refreshSettingsDiagnostics()
     }
 
     private val tickRunnable = object : Runnable {
@@ -151,15 +191,35 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 geoAnchor = saved.anchor
             }
         }
-        val playAvailable = try {
-            GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(this) == ConnectionResult.SUCCESS
+        val playStatus = try {
+            GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(this)
         } catch (_: Exception) {
-            false
+            ConnectionResult.SERVICE_MISSING
         }
+        val playAvailable = playStatus == ConnectionResult.SUCCESS
         mapControllerState = MapControllerState(
             apiKeyConfigured = BuildConfig.MAPS_API_KEY_CONFIGURED,
             playServicesAvailable = playAvailable
         )
+        val sha1 = readRuntimeSigningSha1()
+        mapControllerState.updateDiagnosticsContext(
+            networkAvailable = isNetworkConnected(),
+            signingSha1 = sha1
+        )
+        logRedactedMapDiagnostics(playStatus, sha1)
+
+        if (playAvailable && BuildConfig.MAPS_API_KEY_CONFIGURED) {
+            try {
+                MapsInitializer.initialize(applicationContext, MapsInitializer.Renderer.LATEST) { renderer ->
+                    Log.i(MAP_DIAG_TAG, "MapsInitializer completed: renderer=$renderer")
+                    mapControllerState.updateDiagnosticsContext(rendererName = renderer.name)
+                    runOnUiThread { refreshSettingsDiagnostics() }
+                }
+            } catch (e: Exception) {
+                Log.e(MAP_DIAG_TAG, "MapsInitializer failed: ${e.message}", e)
+                mapControllerState.updateDiagnosticsContext(rendererName = "INIT_ERROR: ${e.message}")
+            }
+        }
 
         bindViews()
         setupNavigation()
@@ -196,6 +256,9 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
         tvMapStatusBanner = findViewById(R.id.tvMapStatusBanner)
         tvMapGpsLegend = findViewById(R.id.tvMapGpsLegend)
+        locationActionRow = findViewById(R.id.locationActionRow)
+        tvLocationActionMessage = findViewById(R.id.tvLocationActionMessage)
+        btnEnableLocationSettings = findViewById(R.id.btnEnableLocationSettings)
         googleMapContainer = findViewById(R.id.googleMapContainer)
         mapDrawingOverlay = findViewById(R.id.mapDrawingOverlay)
         robotMapView = findViewById(R.id.robotMapView)
@@ -334,6 +397,24 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             refreshMapUi()
             refreshSettingsDiagnostics()
         }
+        btnEnableLocationSettings.setOnClickListener {
+            if (mapControllerState.shouldShowEnableLocationAction()) {
+                mapControllerState.markLocationSettingsPromptOffered()
+                try {
+                    startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                } catch (_: Exception) {
+                }
+            } else if (mapControllerState.shouldShowPermissionSettingsAction()) {
+                try {
+                    val intent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", packageName, null)
+                    )
+                    startActivity(intent)
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     private fun setupMapDrawingOverlay() {
@@ -387,30 +468,119 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         }
 
         if (section == Section.MAP) {
-            ensureLocationPermissionRequested()
+            syncLocationStateAndAcquire(requestPermissionIfNeeded = true)
             ensureGoogleMapAttached()
             refreshMapUi()
+            refreshSettingsDiagnostics()
+        } else {
+            stopLocationUpdates()
         }
     }
 
-    private fun ensureLocationPermissionRequested() {
+    private fun hasLocationPermission(): Boolean {
         val fineGranted = ContextCompat.checkSelfPermission(
             this, Manifest.permission.ACCESS_FINE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
         val coarseGranted = ContextCompat.checkSelfPermission(
             this, Manifest.permission.ACCESS_COARSE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
+        return fineGranted || coarseGranted
+    }
 
-        if (fineGranted || coarseGranted) {
-            mapControllerState.onLocationPermissionResult(true)
-            enableMyLocationAndCenter()
-        } else if (mapControllerState.locationPermission == LocationPermissionState.NOT_REQUESTED) {
-            locationPermissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-                )
+    private fun isDeviceLocationEnabled(): Boolean {
+        return try {
+            val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            lm?.isLocationEnabled == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isNetworkConnected(): Boolean {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val network = cm?.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readRuntimeSigningSha1(): String? {
+        return try {
+            val pkgInfo = packageManager.getPackageInfo(
+                packageName,
+                PackageManager.GET_SIGNING_CERTIFICATES
             )
+            val sig = pkgInfo.signingInfo?.apkContentsSigners?.firstOrNull() ?: return null
+            val digest = MessageDigest.getInstance("SHA-1").digest(sig.toByteArray())
+            digest.joinToString(":") { String.format(Locale.US, "%02X", it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun logRedactedMapDiagnostics(playStatus: Int, sha1: String?) {
+        val metaKey = try {
+            val ai = packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
+            ai.metaData?.getString("com.google.android.geo.API_KEY").orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        val redactedKey = if (metaKey.length >= 4) {
+            "${metaKey.take(4)}***(len=${metaKey.length})"
+        } else if (metaKey.isNotEmpty()) {
+            "***(len=${metaKey.length})"
+        } else {
+            "EMPTY"
+        }
+        Log.i(
+            MAP_DIAG_TAG,
+            "MapDiagnostics: pkg=$packageName apiKeyConfigured=${BuildConfig.MAPS_API_KEY_CONFIGURED} " +
+                "manifestKey=$redactedKey playServicesStatus=$playStatus " +
+                "online=${isNetworkConnected()} sha1=${sha1 ?: "UNKNOWN"}"
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun syncLocationStateAndAcquire(requestPermissionIfNeeded: Boolean) {
+        val permGranted = hasLocationPermission()
+        val serviceEnabled = isDeviceLocationEnabled()
+        mapControllerState.syncPermissionAndServiceState(permGranted, serviceEnabled)
+
+        if (!permGranted) {
+            stopLocationUpdates()
+            try {
+                googleMap?.isMyLocationEnabled = false
+            } catch (_: SecurityException) {
+            }
+            if (requestPermissionIfNeeded &&
+                mapControllerState.locationPermission == LocationPermissionState.NOT_REQUESTED
+            ) {
+                locationPermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
+            }
+            return
+        }
+
+        if (!serviceEnabled) {
+            stopLocationUpdates()
+            try {
+                googleMap?.isMyLocationEnabled = false
+            } catch (_: SecurityException) {
+            }
+            return
+        }
+
+        enableMyLocationAndCenter()
+        if (activeSection == Section.MAP) {
+            startLocationUpdates()
         }
     }
 
@@ -451,11 +621,19 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 )
             )
             mapControllerState.onGoogleMapReady()
-            if (mapControllerState.locationPermission == LocationPermissionState.GRANTED) {
-                enableMyLocationAndCenter()
+            handler.removeCallbacks(tileLoadWatchdogRunnable)
+            handler.postDelayed(tileLoadWatchdogRunnable, TILE_WATCHDOG_MS)
+            map.setOnMapLoadedCallback {
+                handler.removeCallbacks(tileLoadWatchdogRunnable)
+                Log.i(MAP_DIAG_TAG, "GoogleMap.onMapLoaded fired (layer=${mapControllerState.layerStyle})")
+                mapControllerState.onGoogleMapTilesLoaded()
+                refreshMapUi()
+                refreshSettingsDiagnostics()
             }
+            syncLocationStateAndAcquire(requestPermissionIfNeeded = false)
             renderGoogleMapOverlays(client.currentTelemetry())
         } catch (e: Exception) {
+            Log.e(MAP_DIAG_TAG, "onMapReady failed: ${e.message}", e)
             mapControllerState.onGoogleMapLoadError(e.message ?: "Map init failed")
         }
         refreshMapUi()
@@ -464,38 +642,80 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
     @SuppressLint("MissingPermission")
     private fun enableMyLocationAndCenter() {
-        val gMap = googleMap ?: return
-        if (mapControllerState.locationPermission != LocationPermissionState.GRANTED) return
+        val gMap = googleMap
+        if (!hasLocationPermission() || !isDeviceLocationEnabled()) return
         try {
-            gMap.isMyLocationEnabled = true
-            val onLoc: (android.location.Location?) -> Unit = { loc ->
-                if (loc != null) {
-                    val gp = GeoPoint(loc.latitude, loc.longitude)
-                    lastUserLocation = gp
-                    mapControllerState.onGpsFixUpdated(if (loc.hasAccuracy()) loc.accuracy else null)
-                    if (!workAreaSession.confirmed && workAreaSession.vertices.isEmpty()) {
-                        geoAnchor = GeoAnchor(gp.lat, gp.lng)
-                    }
-                    gMap.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(gp.lat, gp.lng), 19.0f))
-                    refreshMapUi()
-                    refreshSettingsDiagnostics()
-                }
-            }
+            gMap?.isMyLocationEnabled = true
             fusedLocationClient.lastLocation.addOnSuccessListener { loc ->
                 if (loc != null) {
-                    onLoc(loc)
+                    handleNewLocation(loc, recenterIfFirst = true)
                 } else {
                     fusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
-                        .addOnSuccessListener { fresh -> onLoc(fresh) }
+                        .addOnSuccessListener { fresh ->
+                            handleNewLocation(fresh, recenterIfFirst = true)
+                        }
                 }
             }
+        } catch (_: SecurityException) {
+            syncLocationStateAndAcquire(requestPermissionIfNeeded = false)
         } catch (_: Exception) {
         }
     }
 
+    private fun handleNewLocation(loc: Location?, recenterIfFirst: Boolean) {
+        if (loc == null) return
+        val acc = if (loc.hasAccuracy()) loc.accuracy else null
+        mapControllerState.onGpsFixUpdated(loc.latitude, loc.longitude, acc)
+        if (!mapControllerState.hasValidLocationFix) return
+        val gp = GeoPoint(loc.latitude, loc.longitude)
+        lastUserLocation = gp
+        if (!workAreaSession.confirmed && workAreaSession.vertices.isEmpty()) {
+            geoAnchor = GeoAnchor(gp.lat, gp.lng)
+        }
+        if (recenterIfFirst && !hasCenteredOnUserFix) {
+            hasCenteredOnUserFix = true
+            googleMap?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(gp.lat, gp.lng), 19.0f))
+        }
+        refreshMapUi()
+        refreshSettingsDiagnostics()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startLocationUpdates() {
+        if (locationUpdatesActive || !hasLocationPermission() || !isDeviceLocationEnabled()) return
+        try {
+            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 3000L)
+                .setMinUpdateIntervalMillis(1500L)
+                .build()
+            fusedLocationClient.requestLocationUpdates(req, locationCallback, Looper.getMainLooper())
+            locationUpdatesActive = true
+        } catch (_: SecurityException) {
+            locationUpdatesActive = false
+            syncLocationStateAndAcquire(requestPermissionIfNeeded = false)
+        } catch (_: Exception) {
+            locationUpdatesActive = false
+        }
+    }
+
+    private fun stopLocationUpdates() {
+        if (!locationUpdatesActive) return
+        try {
+            fusedLocationClient.removeLocationUpdates(locationCallback)
+        } catch (_: Exception) {
+        }
+        locationUpdatesActive = false
+    }
+
     private fun recenterGoogleMap() {
         val gMap = googleMap ?: return
-        if (mapControllerState.locationPermission == LocationPermissionState.GRANTED) {
+        syncLocationStateAndAcquire(requestPermissionIfNeeded = false)
+        if (mapControllerState.locationState == LocationServiceState.FIX_AVAILABLE && lastUserLocation != null) {
+            val pos = lastUserLocation!!
+            gMap.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(pos.lat, pos.lng), 19.0f))
+            return
+        }
+        if (mapControllerState.locationState == LocationServiceState.WAITING_FOR_FIX) {
+            hasCenteredOnUserFix = false
             enableMyLocationAndCenter()
             return
         }
@@ -522,6 +742,29 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         tvMapStatusBanner.text = mapControllerState.statusBanner
         tvMapGpsLegend.text =
             "${mapControllerState.gpsAccuracyLabel()} | Area: Yellow/Green | Route: Blue | Trajectory: Bright Green"
+
+        when {
+            mapControllerState.shouldShowEnableLocationAction() -> {
+                locationActionRow.visibility = View.VISIBLE
+                tvLocationActionMessage.text =
+                    "Device Location Service (GPS) is OFF. Enable GPS to center on your phone, or pan manually."
+                btnEnableLocationSettings.text = "Enable GPS"
+            }
+            mapControllerState.shouldShowPermissionSettingsAction() -> {
+                locationActionRow.visibility = View.VISIBLE
+                tvLocationActionMessage.text =
+                    if (mapControllerState.locationState == LocationServiceState.PERMISSION_REVOKED) {
+                        "Location permission was revoked. Re-enable it in App Settings or pan manually."
+                    } else {
+                        "Location permission denied. Grant access in App Settings or pan manually."
+                    }
+                btnEnableLocationSettings.text = "App Permissions"
+            }
+            else -> {
+                locationActionRow.visibility = View.GONE
+            }
+        }
+
         val showGoogle = mapControllerState.mode == MapRenderMode.GOOGLE_MAPS
         googleMapContainer.visibility = if (showGoogle) View.VISIBLE else View.GONE
         mapDrawingOverlay.visibility = if (showGoogle) View.VISIBLE else View.GONE
@@ -765,17 +1008,31 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         if (activeSection == Section.HOME) {
             tractor3dView.onHostResume()
         }
+        mapControllerState.updateDiagnosticsContext(networkAvailable = isNetworkConnected())
+        if (activeSection == Section.MAP || mapControllerState.locationPermission != LocationPermissionState.NOT_REQUESTED) {
+            syncLocationStateAndAcquire(requestPermissionIfNeeded = false)
+            refreshMapUi()
+            refreshSettingsDiagnostics()
+        }
         handler.post(tickRunnable)
     }
 
     override fun onPause() {
         super.onPause()
         tractor3dView.onHostPause()
+        stopLocationUpdates()
         handler.removeCallbacks(tickRunnable)
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(tileLoadWatchdogRunnable)
+        stopLocationUpdates()
         tcpBackend?.disconnect()
         super.onDestroy()
+    }
+
+    companion object {
+        private const val MAP_DIAG_TAG = "AgroADAS.MapDiag"
+        private const val TILE_WATCHDOG_MS = 8000L
     }
 }
