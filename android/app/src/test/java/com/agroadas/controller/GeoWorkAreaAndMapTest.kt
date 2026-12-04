@@ -274,7 +274,24 @@ class GeoWorkAreaAndMapTest {
         state.onGoogleMapTilesLoaded()
         assertTrue(state.mapTilesLoaded)
         assertFalse(state.tileLoadTimedOut)
+        assertTrue(diag.contains("[Maps API / Tiles]"))
+        assertTrue(diag.contains("[Phone GPS / Location]"))
         assertEquals(MapLayerStyle.STANDARD, state.toggleLayerStyle())
         assertTrue(state.statusBanner.contains("STANDARD"))
+
+        // Switching map type preserves confirmed work area and area calculation
+        val session = WorkAreaSession()
+        val anchor = GeoAnchor(46.7712, 23.6236)
+        val poly = listOf(
+            anchor.localToGeo(Point2D(0f, 0f)),
+            anchor.localToGeo(Point2D(20f, 0f)),
+            anchor.localToGeo(Point2D(20f, 15f)),
+            anchor.localToGeo(Point2D(0f, 15f))
+        )
+        assertTrue(session.restoreConfirmed(poly))
+        val areaBefore = session.areaSqMeters()
+        assertEquals(MapLayerStyle.SATELLITE, state.toggleLayerStyle())
+        assertEquals(4, session.vertices.size)
+        assertEquals(areaBefore, session.areaSqMeters(), 1e-6)
     }
 }

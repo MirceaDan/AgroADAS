@@ -383,6 +383,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 GoogleMap.MAP_TYPE_NORMAL
             }
             refreshMapUi()
+            renderGoogleMapOverlays(client.currentTelemetry())
             refreshSettingsDiagnostics()
         }
         findViewById<Button>(R.id.btnRecenterMap).setOnClickListener {

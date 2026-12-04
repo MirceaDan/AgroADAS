@@ -30,6 +30,14 @@ val mapsApiKey: String = System.getenv("AGROADAS_MAPS_API_KEY")?.takeIf { it.isN
     ?: mapsProps.getProperty("MAPS_API_KEY")?.takeIf { it.isNotBlank() && it != "YOUR_GOOGLE_MAPS_ANDROID_API_KEY" }
     ?: ""
 val hasMapsApiKey: Boolean = mapsApiKey.isNotBlank()
+if (hasMapsApiKey) {
+    logger.lifecycle("AgroADAS Maps API key: configured locally (redacted, length=${mapsApiKey.length}).")
+} else {
+    logger.warn(
+        "AgroADAS Maps API key: NOT configured — APK will fall back to offline local grid. " +
+            "Set MAPS_API_KEY in gitignored android/maps.properties or AGROADAS_MAPS_API_KEY env var."
+    )
+}
 
 val releaseStorePath = signingProp("AGROADAS_KEYSTORE_PATH", "storeFile")
 val releaseStorePassword = signingProp("AGROADAS_KEYSTORE_PASSWORD", "storePassword")

@@ -381,20 +381,22 @@ class MapControllerState(
     }
 
     fun diagnosticsSummary(): String = buildString {
-        appendLine("Google Maps API Key: ${if (apiKeyConfigured) "Configured at build time" else "Not configured (offline fallback)"}")
+        appendLine("[Maps API / Tiles]")
+        appendLine("Google Maps API Key: ${if (apiKeyConfigured) "Configured at build time (redacted)" else "Not configured (offline fallback)"}")
         appendLine("Google Play Services: ${if (playServicesAvailable) "Available" else "Unavailable"} (Renderer: $mapsRendererName)")
         appendLine("Map Mode: $mode (Layer: $layerStyle, ContainerReady: $mapInitialized, TilesLoaded: $mapTilesLoaded)")
         appendLine("Network Connectivity: ${if (networkConnected) "Online" else "Offline"}")
         if (runtimeSigningSha1 != null) {
             appendLine("APK Signing SHA-1: $runtimeSigningSha1")
         }
-        appendLine("Location Permission: $locationPermission | Service Enabled: $locationServiceEnabled")
-        appendLine("Location State: $locationState")
-        appendLine(gpsAccuracyLabel())
         if (lastErrorReason != null) {
             appendLine("Last Map Error: $lastErrorReason")
         }
-        append("Cloud Checklist: Enable 'Maps SDK for Android' (separate from Maps JavaScript API), enable Billing, and allow package com.agroadas.controller + APK SHA-1. Capture device errors via: adb logcat -s \"Google Maps Android API\" AgroADAS.MapDiag")
+        appendLine("[Phone GPS / Location]")
+        appendLine("Location Permission: $locationPermission | Service Enabled: $locationServiceEnabled")
+        appendLine("Location State: $locationState")
+        appendLine(gpsAccuracyLabel())
+        append("Cloud Checklist: Enable 'Maps SDK for Android', enable Billing, and if restricting the key to Android apps allow package com.agroadas.controller + APK SHA-1. Logcat: adb logcat -s \"Google Maps Android API\" AgroADAS.MapDiag")
     }
 
     companion object {
