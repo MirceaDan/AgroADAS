@@ -1,8 +1,7 @@
+<img width="1280" height="719" alt="1783710118904" src="https://github.com/user-attachments/assets/8dd0e4d9-7ae1-46ce-9847-c1ffdbe09255" />
 # AgroADAS — Autonomous Garden Tractor Platform
 
 AgroADAS is an autonomous agricultural / garden tractor software stack combining a C++ safety-supervised robot core (for Raspberry Pi), a Python perception/mapping/RSSI-ranging suite, an Android controller application, and a Docker-based CUDA/Android build & verification environment.
-
-> **Branding Notice**: AgroADAS is an independent project and is not an official Bosch product.
 
 ---
 
