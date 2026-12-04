@@ -7,6 +7,8 @@ import kotlin.math.sin
 
 interface RobotClient {
     fun currentTelemetry(): TelemetrySnapshot
+    fun currentCaptureState(): CaptureState
+    fun requestImageCapture(): CaptureState
     fun startFollowMe()
     fun startCoverage(task: String, workArea: List<Point2D>)
     fun pause()
@@ -40,6 +42,19 @@ class SimulatedRobotBackend : RobotClient {
     )
     private var route: List<Point2D> = emptyList()
     private var wpIndex: Int = 0
+    private var captureState: CaptureState = CaptureState()
+
+    override fun currentCaptureState(): CaptureState = captureState
+
+    override fun requestImageCapture(): CaptureState {
+        // Never fabricate a camera image or fake success in simulated mode
+        captureState = CaptureState(
+            status = CaptureStatus.CAPTURE_FAILED,
+            errorMessage = "Image capture requires a TCP connection to the Raspberry Pi (currently in SIMULATED mode).",
+            updatedAtMs = System.currentTimeMillis()
+        )
+        return captureState
+    }
 
     override fun currentTelemetry(): TelemetrySnapshot {
         val progress = if (route.isEmpty()) 0f else (100f * wpIndex / route.size)

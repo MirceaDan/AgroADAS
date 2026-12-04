@@ -23,6 +23,9 @@ void printUsage(const char* prog) {
         << "  --port <port>        TCP port (default: 8765, or AGROADAS_PORT env var; 0 = ephemeral)\n"
         << "  --tool <type>        Simulated attached tool: mower | plow | snow_plow (default: mower)\n"
         << "  --comms-timeout <ms> Comms watchdog timeout in ms (default: 2000)\n"
+        << "  --capture-script <p> Path to capture.py script (default: scripts/capture.py)\n"
+        << "  --capture-dir <dir>  Output directory for captured images (default: images)\n"
+        << "  --capture-timeout-ms <ms> Capture subprocess timeout in ms (default: 15000)\n"
         << "  --no-require-comms   Disable comms loss watchdog (for headless local debugging)\n"
         << "  --help               Show this message\n";
 }
@@ -69,6 +72,12 @@ int main(int argc, char** argv) {
             }
         } else if (arg == "--comms-timeout" && i + 1 < argc) {
             cfg.safety_cfg.comms_timeout_ms = std::atoll(argv[++i]);
+        } else if (arg == "--capture-script" && i + 1 < argc) {
+            cfg.capture_script_path = argv[++i];
+        } else if (arg == "--capture-dir" && i + 1 < argc) {
+            cfg.capture_output_dir = argv[++i];
+        } else if (arg == "--capture-timeout-ms" && i + 1 < argc) {
+            cfg.capture_timeout_ms = std::atoi(argv[++i]);
         } else if (arg == "--no-require-comms") {
             cfg.require_comms = false;
         } else {

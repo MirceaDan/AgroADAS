@@ -128,4 +128,132 @@ class TcpRobotClientTest {
             assertFalse(client.currentTelemetry().connected)
         }
     }
+
+    @Test
+    fun captureCommandSerializationAndResultParsing() {
+        val capCmd = ProtocolCodec.buildCaptureImageCommand("cap_101", 999L)
+        assertTrue(capCmd.contains("\"command\":\"CAPTURE_IMAGE\""))
+        assertTrue(capCmd.contains("\"request_id\":\"cap_101\""))
+
+        val fetchCmd = ProtocolCodec.buildFetchImageCommand("cap_101", 1000L)
+        assertTrue(fetchCmd.contains("\"command\":\"FETCH_IMAGE\""))
+        assertTrue(fetchCmd.contains("\"request_id\":\"cap_101\""))
+
+        val ack = ProtocolCodec.parseCaptureMessage(
+            """{"protocol_version":"1.0","type":"ack","command":"CAPTURE_IMAGE","request_id":"cap_101","status":"ACCEPTED","ok":true,"error":"","timestamp_ms":1001}"""
+        ) as? CaptureProtocolMessage.Ack
+        assertNotNull(ack)
+        assertEquals("cap_101", ack!!.requestId)
+        assertEquals("ACCEPTED", ack.status)
+        assertTrue(ack.ok)
+
+        val res = ProtocolCodec.parseCaptureMessage(
+            """{"protocol_version":"1.0","type":"capture_result","request_id":"cap_101","status":"SUCCEEDED","ok":true,"image_path":"20260727_140000.jpg","exit_code":0,"error":"","timestamp_ms":1200}"""
+        ) as? CaptureProtocolMessage.Result
+        assertNotNull(res)
+        assertEquals("SUCCEEDED", res!!.status)
+        assertEquals("20260727_140000.jpg", res.imagePath)
+
+        val fakePngB64 = java.util.Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3, 4))
+        val img = ProtocolCodec.parseCaptureMessage(
+            """{"protocol_version":"1.0","type":"image_data","request_id":"cap_101","status":"IMAGE_RETRIEVED","ok":true,"image_path":"20260727_140000.jpg","mime_type":"image/jpeg","size_bytes":4,"image_base64":"$fakePngB64","error":"","timestamp_ms":1250}"""
+        ) as? CaptureProtocolMessage.ImageData
+        assertNotNull(img)
+        assertTrue(img!!.ok)
+        assertEquals(4, img.imageBytes!!.size)
+    }
+
+    @Test
+    fun tcpCaptureLifecyclePreventsDuplicatesAndRetrievesImageWhileTelemetryRuns() {
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val samplePayload = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02, 0xFF.toByte(), 0xD9.toByte())
+        val sampleB64 = java.util.Base64.getEncoder().encodeToString(samplePayload)
+        val received = CopyOnWriteArrayList<String>()
+
+        val serverThread = Thread {
+            try {
+                val sock = server.accept()
+                val reader = BufferedReader(InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8))
+                val writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream(), StandardCharsets.UTF_8))
+
+                writer.write(
+                    """{"protocol_version":"1.0","timestamp_ms":100,"task":"NONE","state":"IDLE","pose":{"x":0.5,"y":0.5,"yaw":0.0,"scale_mode":"METRIC","valid":true},"battery":{"percent":86.0,"voltage_v":24.6,"valid":true},"safety":{"stop_latched":false,"fault_active":false,"stop_source":"NONE","fault_code":"NONE","detail":""},"work_progress":{"percent":0.0,"completed_waypoints":0,"total_waypoints":0},"obstacles":[],"planned_route":[]}"""
+                )
+                writer.write("\n")
+                writer.flush()
+
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    received.add(line)
+                    if (line.contains("\"command\":\"CAPTURE_IMAGE\"")) {
+                        val reqId = Regex("\"request_id\"\\s*:\\s*\"([^\"]+)\"").find(line)!!.groupValues[1]
+                        writer.write(
+                            """{"protocol_version":"1.0","type":"ack","command":"CAPTURE_IMAGE","request_id":"$reqId","status":"ACCEPTED","ok":true,"error":"","timestamp_ms":110}""" + "\n"
+                        )
+                        writer.flush()
+                        Thread.sleep(120)
+                        writer.write(
+                            """{"protocol_version":"1.0","type":"capture_result","request_id":"$reqId","status":"SUCCEEDED","ok":true,"image_path":"test_cap.jpg","exit_code":0,"error":"","timestamp_ms":230}""" + "\n"
+                        )
+                        writer.flush()
+                    } else if (line.contains("\"command\":\"FETCH_IMAGE\"")) {
+                        val reqId = Regex("\"request_id\"\\s*:\\s*\"([^\"]+)\"").find(line)!!.groupValues[1]
+                        writer.write(
+                            """{"protocol_version":"1.0","type":"image_data","request_id":"$reqId","status":"IMAGE_RETRIEVED","ok":true,"image_path":"test_cap.jpg","mime_type":"image/jpeg","size_bytes":${samplePayload.size},"image_base64":"$sampleB64","error":"","timestamp_ms":250}""" + "\n"
+                        )
+                        writer.flush()
+                    }
+                }
+                sock.close()
+            } catch (_: Exception) {
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+
+        val client = TcpRobotClient(
+            host = "127.0.0.1",
+            port = port,
+            heartbeatIntervalMs = 200L,
+            staleTelemetryTimeoutMs = 1500L,
+            reconnectDelayMs = 200L
+        )
+        try {
+            // Disconnected request must fail cleanly
+            val disconnected = client.requestImageCapture()
+            assertEquals(CaptureStatus.CAPTURE_FAILED, disconnected.status)
+
+            client.connect()
+            val connDeadline = System.currentTimeMillis() + 3000L
+            while (!client.currentTelemetry().connected && System.currentTimeMillis() < connDeadline) {
+                Thread.sleep(40)
+            }
+            assertTrue(client.currentTelemetry().connected)
+
+            val first = client.requestImageCapture()
+            assertTrue(first.isBusy)
+
+            // Duplicate request while busy must be prevented locally
+            val duplicate = client.requestImageCapture()
+            assertEquals(first.requestId, duplicate.requestId)
+
+            val deadline = System.currentTimeMillis() + 3000L
+            while (client.currentCaptureState().status != CaptureStatus.IMAGE_RETRIEVED &&
+                System.currentTimeMillis() < deadline
+            ) {
+                Thread.sleep(40)
+            }
+            val finalState = client.currentCaptureState()
+            assertEquals(CaptureStatus.IMAGE_RETRIEVED, finalState.status)
+            assertEquals("test_cap.jpg", finalState.imagePath)
+            assertNotNull(finalState.imageBytes)
+            assertEquals(samplePayload.size, finalState.imageBytes!!.size)
+            assertEquals(1, received.count { it.contains("\"command\":\"CAPTURE_IMAGE\"") })
+            assertEquals(1, received.count { it.contains("\"command\":\"FETCH_IMAGE\"") })
+        } finally {
+            client.disconnect()
+            server.close()
+        }
+    }
 }

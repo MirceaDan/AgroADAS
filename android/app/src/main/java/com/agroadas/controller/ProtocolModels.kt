@@ -2,6 +2,7 @@ package com.agroadas.controller
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Base64
 
 const val PROTOCOL_VERSION = "1.0"
 const val DEFAULT_ROBOT_HOST = "192.168.4.1"
@@ -12,6 +13,58 @@ const val STALE_TELEMETRY_TIMEOUT_MS = 2000L
 data class Point2D(val x: Float, val y: Float)
 
 data class ObstacleDto(val x: Float, val y: Float, val radiusM: Float)
+
+enum class CaptureStatus {
+    IDLE,
+    REQUEST_ACCEPTED,
+    IN_PROGRESS,
+    CAPTURE_SUCCEEDED,
+    IMAGE_RETRIEVED,
+    CAPTURE_FAILED
+}
+
+data class CaptureState(
+    val status: CaptureStatus = CaptureStatus.IDLE,
+    val requestId: String? = null,
+    val imagePath: String? = null,
+    val imageBytes: ByteArray? = null,
+    val mimeType: String? = null,
+    val errorMessage: String? = null,
+    val exitCode: Int? = null,
+    val updatedAtMs: Long = 0L
+) {
+    val isBusy: Boolean
+        get() = status == CaptureStatus.REQUEST_ACCEPTED || status == CaptureStatus.IN_PROGRESS
+}
+
+sealed class CaptureProtocolMessage {
+    data class Ack(
+        val requestId: String,
+        val ok: Boolean,
+        val status: String,
+        val error: String
+    ) : CaptureProtocolMessage()
+
+    data class Result(
+        val requestId: String,
+        val ok: Boolean,
+        val status: String,
+        val imagePath: String,
+        val error: String,
+        val exitCode: Int
+    ) : CaptureProtocolMessage()
+
+    data class ImageData(
+        val requestId: String,
+        val ok: Boolean,
+        val status: String,
+        val imagePath: String,
+        val mimeType: String,
+        val sizeBytes: Int,
+        val imageBytes: ByteArray?,
+        val error: String
+    ) : CaptureProtocolMessage()
+}
 
 data class TelemetrySnapshot(
     val connected: Boolean,
@@ -81,6 +134,79 @@ object ProtocolCodec {
             .put("auth_key", authKey)
             .put("timestamp_ms", timestampMs)
             .toString()
+
+    fun buildCaptureImageCommand(requestId: String, timestampMs: Long): String =
+        JSONObject()
+            .put("protocol_version", PROTOCOL_VERSION)
+            .put("command", "CAPTURE_IMAGE")
+            .put("request_id", requestId)
+            .put("timestamp_ms", timestampMs)
+            .toString()
+
+    fun buildFetchImageCommand(requestId: String, timestampMs: Long): String =
+        JSONObject()
+            .put("protocol_version", PROTOCOL_VERSION)
+            .put("command", "FETCH_IMAGE")
+            .put("request_id", requestId)
+            .put("timestamp_ms", timestampMs)
+            .toString()
+
+    fun parseCaptureMessage(jsonLine: String): CaptureProtocolMessage? {
+        val obj = try {
+            JSONObject(jsonLine)
+        } catch (_: Exception) {
+            return null
+        }
+        if (obj.optString("protocol_version", "") != PROTOCOL_VERSION) {
+            return null
+        }
+        val type = obj.optString("type", "")
+        val command = obj.optString("command", "")
+        return when {
+            (type == "ack" || type == "error") && command == "CAPTURE_IMAGE" -> {
+                CaptureProtocolMessage.Ack(
+                    requestId = obj.optString("request_id", ""),
+                    ok = obj.optBoolean("ok", false),
+                    status = obj.optString("status", if (obj.optBoolean("ok", false)) "ACCEPTED" else "REJECTED"),
+                    error = obj.optString("error", "")
+                )
+            }
+            type == "capture_result" -> {
+                CaptureProtocolMessage.Result(
+                    requestId = obj.optString("request_id", ""),
+                    ok = obj.optBoolean("ok", false),
+                    status = obj.optString("status", "FAILED"),
+                    imagePath = obj.optString("image_path", ""),
+                    error = obj.optString("error", ""),
+                    exitCode = obj.optInt("exit_code", -1)
+                )
+            }
+            type == "image_data" -> {
+                val ok = obj.optBoolean("ok", false)
+                val b64 = obj.optString("image_base64", "")
+                val decoded = if (ok && b64.isNotEmpty()) {
+                    try {
+                        Base64.getDecoder().decode(b64)
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else {
+                    null
+                }
+                CaptureProtocolMessage.ImageData(
+                    requestId = obj.optString("request_id", ""),
+                    ok = ok && decoded != null,
+                    status = obj.optString("status", if (ok && decoded != null) "IMAGE_RETRIEVED" else "FAILED"),
+                    imagePath = obj.optString("image_path", ""),
+                    mimeType = obj.optString("mime_type", "image/jpeg"),
+                    sizeBytes = obj.optInt("size_bytes", decoded?.size ?: 0),
+                    imageBytes = decoded,
+                    error = if (ok && decoded == null) "Failed to decode base64 image payload" else obj.optString("error", "")
+                )
+            }
+            else -> null
+        }
+    }
 
     /**
      * Parses a line-delimited JSON telemetry frame emitted by core/src/protocol.cpp.

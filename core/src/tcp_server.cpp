@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
@@ -13,6 +14,8 @@
 #include <poll.h>
 #include <sstream>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace agroadas {
@@ -30,15 +33,114 @@ std::string escapeJsonStr(const std::string& in) {
     return oss.str();
 }
 
-std::string buildAckJson(const std::string& command, bool ok, const std::string& error, TimestampMs now_ms) {
+std::string buildAckJson(const std::string& command, bool ok, const std::string& error, TimestampMs now_ms,
+                         const std::string& request_id = "", const std::string& status = "") {
     std::ostringstream oss;
     oss << "{\"protocol_version\":\"" << PROTOCOL_VERSION << "\","
         << "\"type\":\"" << (ok ? "ack" : "error") << "\","
-        << "\"command\":\"" << escapeJsonStr(command) << "\","
-        << "\"ok\":" << (ok ? "true" : "false") << ","
+        << "\"command\":\"" << escapeJsonStr(command) << "\",";
+    if (!request_id.empty()) {
+        oss << "\"request_id\":\"" << escapeJsonStr(request_id) << "\",";
+    }
+    if (!status.empty()) {
+        oss << "\"status\":\"" << escapeJsonStr(status) << "\",";
+    }
+    oss << "\"ok\":" << (ok ? "true" : "false") << ","
         << "\"error\":\"" << escapeJsonStr(error) << "\","
         << "\"timestamp_ms\":" << now_ms << "}\n";
     return oss.str();
+}
+
+std::string buildCaptureResultJson(const std::string& request_id, const std::string& status, bool ok,
+                                   const std::string& image_path, const std::string& error,
+                                   int exit_code, TimestampMs now_ms) {
+    std::ostringstream oss;
+    oss << "{\"protocol_version\":\"" << PROTOCOL_VERSION << "\","
+        << "\"type\":\"capture_result\","
+        << "\"command\":\"CAPTURE_IMAGE\","
+        << "\"request_id\":\"" << escapeJsonStr(request_id) << "\","
+        << "\"status\":\"" << escapeJsonStr(status) << "\","
+        << "\"ok\":" << (ok ? "true" : "false") << ","
+        << "\"image_path\":\"" << escapeJsonStr(image_path) << "\","
+        << "\"error\":\"" << escapeJsonStr(error) << "\","
+        << "\"exit_code\":" << exit_code << ","
+        << "\"timestamp_ms\":" << now_ms << "}\n";
+    return oss.str();
+}
+
+std::string base64Encode(const std::string& bytes) {
+    static constexpr char kTable[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve(((bytes.size() + 2) / 3) * 4);
+    size_t i = 0;
+    while (i + 3 <= bytes.size()) {
+        uint32_t v = (static_cast<uint32_t>(static_cast<unsigned char>(bytes[i])) << 16) |
+                     (static_cast<uint32_t>(static_cast<unsigned char>(bytes[i + 1])) << 8) |
+                     static_cast<uint32_t>(static_cast<unsigned char>(bytes[i + 2]));
+        out.push_back(kTable[(v >> 18) & 0x3F]);
+        out.push_back(kTable[(v >> 12) & 0x3F]);
+        out.push_back(kTable[(v >> 6) & 0x3F]);
+        out.push_back(kTable[v & 0x3F]);
+        i += 3;
+    }
+    if (i < bytes.size()) {
+        uint32_t v = static_cast<uint32_t>(static_cast<unsigned char>(bytes[i])) << 16;
+        if (i + 1 < bytes.size()) {
+            v |= static_cast<uint32_t>(static_cast<unsigned char>(bytes[i + 1])) << 8;
+        }
+        out.push_back(kTable[(v >> 18) & 0x3F]);
+        out.push_back(kTable[(v >> 12) & 0x3F]);
+        out.push_back((i + 1 < bytes.size()) ? kTable[(v >> 6) & 0x3F] : '=');
+        out.push_back('=');
+    }
+    return out;
+}
+
+std::string buildImageDataJson(const std::string& request_id, const std::string& status, bool ok,
+                               const std::string& image_path, const std::string& mime_type,
+                               size_t size_bytes, const std::string& image_base64,
+                               const std::string& error, TimestampMs now_ms) {
+    std::ostringstream oss;
+    oss << "{\"protocol_version\":\"" << PROTOCOL_VERSION << "\","
+        << "\"type\":\"image_data\","
+        << "\"command\":\"FETCH_IMAGE\","
+        << "\"request_id\":\"" << escapeJsonStr(request_id) << "\","
+        << "\"status\":\"" << escapeJsonStr(status) << "\","
+        << "\"ok\":" << (ok ? "true" : "false") << ","
+        << "\"mime_type\":\"" << escapeJsonStr(mime_type) << "\","
+        << "\"size_bytes\":" << size_bytes << ","
+        << "\"image_path\":\"" << escapeJsonStr(image_path) << "\","
+        << "\"image_base64\":\"" << image_base64 << "\","
+        << "\"error\":\"" << escapeJsonStr(error) << "\","
+        << "\"timestamp_ms\":" << now_ms << "}\n";
+    return oss.str();
+}
+
+constexpr size_t kMaxFetchImageBytes = 4 * 1024 * 1024; // 4 MiB safety bound
+
+std::string trimLine(std::string s) {
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) {
+        s.pop_back();
+    }
+    size_t start = 0;
+    while (start < s.size() && (s[start] == ' ' || s[start] == '\t' || s[start] == '\n' || s[start] == '\r')) {
+        ++start;
+    }
+    return s.substr(start);
+}
+
+std::string extractCapturedPath(const std::string& stdout_text) {
+    std::istringstream iss(stdout_text);
+    std::string line;
+    const std::string prefix = "CAPTURED_PATH=";
+    while (std::getline(iss, line)) {
+        line = trimLine(line);
+        if (line.rfind(prefix, 0) == 0) {
+            return trimLine(line.substr(prefix.size()));
+        }
+    }
+    return "";
 }
 
 bool setNonBlocking(int fd) {
@@ -57,6 +159,8 @@ std::string commandTypeName(AndroidCommandType type) {
         case AndroidCommandType::RESUME: return "RESUME";
         case AndroidCommandType::CANCEL: return "CANCEL";
         case AndroidCommandType::AUTHORIZED_RESTART: return "AUTHORIZED_RESTART";
+        case AndroidCommandType::CAPTURE_IMAGE: return "CAPTURE_IMAGE";
+        case AndroidCommandType::FETCH_IMAGE: return "FETCH_IMAGE";
         default: return "UNKNOWN";
     }
 }
@@ -217,6 +321,7 @@ void RobotTcpServer::stop() {
     if (!running_.exchange(false) && listen_fd_ < 0) {
         return;
     }
+    cleanupCaptureJob(true);
     const TimestampMs now_ms = monotonicNowMs();
     task_manager_.immediateStop(StopSource::ANDROID_STOP, now_ms, "RobotTcpServer shutdown");
 
@@ -241,10 +346,12 @@ bool RobotTcpServer::sendAll(int fd, const std::string& data) {
         ssize_t n = ::send(fd, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
         if (n > 0) {
             sent += static_cast<size_t>(n);
-        } else if (n < 0 && (errno == EINTR)) {
+        } else if (n < 0 && errno == EINTR) {
             continue;
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            return false;
+            pollfd pfd{fd, POLLOUT, 0};
+            int prc = ::poll(&pfd, 1, 200);
+            if (prc <= 0) return false;
         } else {
             return false;
         }
@@ -354,6 +461,16 @@ void RobotTcpServer::handleCommandLine(ClientConn& client, const std::string& li
             ok = task_manager_.requestAuthorizedRestart(cmd.auth_key, now_ms, err);
             break;
 
+        case AndroidCommandType::CAPTURE_IMAGE:
+            ok = startCaptureJob(cmd.request_id, now_ms, err);
+            sendAll(client.fd, buildAckJson(cmd_name, ok, err, now_ms, cmd.request_id,
+                                            ok ? "ACCEPTED" : "REJECTED"));
+            return;
+
+        case AndroidCommandType::FETCH_IMAGE:
+            handleFetchImage(client, cmd.request_id, now_ms);
+            return;
+
         default:
             ok = false;
             err = "Unsupported command";
@@ -363,6 +480,235 @@ void RobotTcpServer::handleCommandLine(ClientConn& client, const std::string& li
     sendAll(client.fd, buildAckJson(cmd_name, ok, err, now_ms));
     if (ok && cmd.type != AndroidCommandType::HEARTBEAT) {
         broadcastTelemetry(now_ms);
+    }
+}
+
+void RobotTcpServer::broadcastRawLine(const std::string& line) {
+    if (clients_.empty()) return;
+    for (size_t i = 0; i < clients_.size(); ) {
+        if (!sendAll(clients_[i].fd, line)) {
+            closeClient(i);
+        } else {
+            ++i;
+        }
+    }
+}
+
+void RobotTcpServer::handleFetchImage(ClientConn& client, const std::string& request_id, TimestampMs now_ms) {
+    std::string found_path;
+    for (auto it = completed_captures_.rbegin(); it != completed_captures_.rend(); ++it) {
+        if (it->first == request_id) {
+            found_path = it->second;
+            break;
+        }
+    }
+    if (found_path.empty()) {
+        sendAll(client.fd, buildImageDataJson(
+            request_id, "FAILED", false, "", "", 0, "",
+            "No captured image found for request_id: " + request_id, now_ms));
+        return;
+    }
+
+    struct stat st{};
+    if (::stat(found_path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+        sendAll(client.fd, buildImageDataJson(
+            request_id, "FAILED", false, found_path, "", 0, "",
+            "Captured image file no longer accessible on disk", now_ms));
+        return;
+    }
+    if (st.st_size <= 0 || static_cast<size_t>(st.st_size) > kMaxFetchImageBytes) {
+        sendAll(client.fd, buildImageDataJson(
+            request_id, "FAILED", false, found_path, "", 0, "",
+            "Captured image size out of allowed transfer bounds", now_ms));
+        return;
+    }
+
+    std::ifstream in(found_path, std::ios::binary);
+    if (!in.is_open()) {
+        sendAll(client.fd, buildImageDataJson(
+            request_id, "FAILED", false, found_path, "", 0, "",
+            "Unable to open captured image file", now_ms));
+        return;
+    }
+    std::string raw(static_cast<size_t>(st.st_size), '\0');
+    in.read(raw.data(), st.st_size);
+    if (!in) {
+        sendAll(client.fd, buildImageDataJson(
+            request_id, "FAILED", false, found_path, "", 0, "",
+            "Failed reading captured image bytes", now_ms));
+        return;
+    }
+
+    const std::string b64 = base64Encode(raw);
+    const std::string mime = (found_path.size() >= 4 &&
+                              found_path.substr(found_path.size() - 4) == ".png")
+                                 ? "image/png"
+                                 : "image/jpeg";
+    sendAll(client.fd, buildImageDataJson(
+        request_id, "IMAGE_RETRIEVED", true, found_path, mime, raw.size(), b64, "", now_ms));
+}
+
+bool RobotTcpServer::startCaptureJob(const std::string& request_id, TimestampMs now_ms, std::string& out_error) {
+    if (capture_job_.active) {
+        out_error = "Capture already in progress";
+        return false;
+    }
+
+    struct stat st{};
+    if (::stat(config_.capture_script_path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+        out_error = "Capture script not found: " + config_.capture_script_path;
+        return false;
+    }
+
+    int out_pipe[2] = {-1, -1};
+    int err_pipe[2] = {-1, -1};
+    if (::pipe(out_pipe) != 0) {
+        out_error = std::string("pipe(stdout) failed: ") + std::strerror(errno);
+        return false;
+    }
+    if (::pipe(err_pipe) != 0) {
+        ::close(out_pipe[0]);
+        ::close(out_pipe[1]);
+        out_error = std::string("pipe(stderr) failed: ") + std::strerror(errno);
+        return false;
+    }
+
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(out_pipe[0]);
+        ::close(out_pipe[1]);
+        ::close(err_pipe[0]);
+        ::close(err_pipe[1]);
+        out_error = std::string("fork() failed: ") + std::strerror(errno);
+        return false;
+    }
+
+    if (pid == 0) {
+        // Child process: safe execvp with fixed argument array (no shell interpolation)
+        ::dup2(out_pipe[1], STDOUT_FILENO);
+        ::dup2(err_pipe[1], STDERR_FILENO);
+        ::close(out_pipe[0]);
+        ::close(out_pipe[1]);
+        ::close(err_pipe[0]);
+        ::close(err_pipe[1]);
+
+        std::vector<std::string> args = {
+            config_.capture_python_bin,
+            config_.capture_script_path,
+            "--once",
+            "--no-startup-delay",
+            "--skip-daylight-check",
+            "--output-dir",
+            config_.capture_output_dir
+        };
+        std::vector<char*> argv;
+        argv.reserve(args.size() + 1);
+        for (auto& s : args) argv.push_back(s.data());
+        argv.push_back(nullptr);
+
+        ::execvp(argv[0], argv.data());
+        const char* msg = "execvp failed for capture script\n";
+        (void)::write(STDERR_FILENO, msg, std::strlen(msg));
+        ::_exit(127);
+    }
+
+    ::close(out_pipe[1]);
+    ::close(err_pipe[1]);
+    setNonBlocking(out_pipe[0]);
+    setNonBlocking(err_pipe[0]);
+
+    capture_job_.active = true;
+    capture_job_.pid = static_cast<int>(pid);
+    capture_job_.stdout_fd = out_pipe[0];
+    capture_job_.stderr_fd = err_pipe[0];
+    capture_job_.request_id = request_id;
+    capture_job_.started_ms = now_ms;
+    capture_job_.stdout_buf.clear();
+    capture_job_.stderr_buf.clear();
+
+    Logger::instance().log(LogLevel::INFO, "RobotTcpServer",
+                           "Started async CAPTURE_IMAGE job request_id=" + request_id +
+                           " pid=" + std::to_string(pid));
+    return true;
+}
+
+void RobotTcpServer::cleanupCaptureJob(bool force_kill) {
+    if (!capture_job_.active) return;
+    if (force_kill && capture_job_.pid > 0) {
+        ::kill(capture_job_.pid, SIGKILL);
+        int status = 0;
+        ::waitpid(capture_job_.pid, &status, 0);
+    }
+    if (capture_job_.stdout_fd >= 0) ::close(capture_job_.stdout_fd);
+    if (capture_job_.stderr_fd >= 0) ::close(capture_job_.stderr_fd);
+    capture_job_ = ActiveCaptureJob{};
+}
+
+void RobotTcpServer::pollCaptureJob(TimestampMs now_ms) {
+    if (!capture_job_.active) return;
+
+    auto drainPipe = [](int fd, std::string& target) {
+        if (fd < 0) return;
+        char buf[1024];
+        while (true) {
+            ssize_t n = ::read(fd, buf, sizeof(buf));
+            if (n > 0) {
+                if (target.size() < 16384) {
+                    target.append(buf, static_cast<size_t>(n));
+                }
+            } else {
+                break;
+            }
+        }
+    };
+
+    drainPipe(capture_job_.stdout_fd, capture_job_.stdout_buf);
+    drainPipe(capture_job_.stderr_fd, capture_job_.stderr_buf);
+
+    int status = 0;
+    pid_t res = ::waitpid(capture_job_.pid, &status, WNOHANG);
+    if (res == capture_job_.pid) {
+        drainPipe(capture_job_.stdout_fd, capture_job_.stdout_buf);
+        drainPipe(capture_job_.stderr_fd, capture_job_.stderr_buf);
+
+        int exit_code = -1;
+        if (WIFEXITED(status)) {
+            exit_code = WEXITSTATUS(status);
+        } else if (WIFSIGNALED(status)) {
+            exit_code = 128 + WTERMSIG(status);
+        }
+
+        const std::string req_id = capture_job_.request_id;
+        const std::string captured_path = extractCapturedPath(capture_job_.stdout_buf);
+        const std::string stderr_msg = trimLine(capture_job_.stderr_buf);
+        cleanupCaptureJob(false);
+
+        if (exit_code == 0 && !captured_path.empty()) {
+            completed_captures_.push_back({req_id, captured_path});
+            if (completed_captures_.size() > 16) {
+                completed_captures_.erase(completed_captures_.begin());
+            }
+            broadcastRawLine(buildCaptureResultJson(req_id, "SUCCEEDED", true, captured_path, "", 0, now_ms));
+        } else {
+            std::string err = !stderr_msg.empty()
+                                  ? stderr_msg
+                                  : (exit_code == 0 ? "Capture script exited 0 without CAPTURED_PATH"
+                                                    : ("Capture script failed with exit code " + std::to_string(exit_code)));
+            broadcastRawLine(buildCaptureResultJson(req_id, "FAILED", false, captured_path, err, exit_code, now_ms));
+        }
+        return;
+    }
+
+    if (config_.capture_timeout_ms > 0 && (now_ms - capture_job_.started_ms) >= config_.capture_timeout_ms) {
+        const std::string req_id = capture_job_.request_id;
+        Logger::instance().log(LogLevel::WARN, "RobotTcpServer",
+                               "CAPTURE_IMAGE timed out after " + std::to_string(config_.capture_timeout_ms) +
+                               " ms (request_id=" + req_id + ")");
+        cleanupCaptureJob(true);
+        broadcastRawLine(buildCaptureResultJson(
+            req_id, "TIMEOUT", false, "",
+            "Capture timed out after " + std::to_string(config_.capture_timeout_ms) + " ms",
+            -1, now_ms));
     }
 }
 
@@ -482,6 +828,8 @@ void RobotTcpServer::pollOnce(int timeout_ms) {
         }
         readFromClients(now_ms);
     }
+
+    pollCaptureJob(now_ms);
 
     if (now_ms - last_tick_ms_ >= config_.telemetry_period_ms) {
         stepControlLoop(now_ms);

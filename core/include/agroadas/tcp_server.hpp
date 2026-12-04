@@ -20,6 +20,10 @@ struct RobotServerConfig {
     int telemetry_period_ms{100}; // 10 Hz
     bool require_comms{true};
     bool simulated_backend{true};
+    std::string capture_python_bin{"python3"};
+    std::string capture_script_path{"scripts/capture.py"};
+    std::string capture_output_dir{"images"};
+    int capture_timeout_ms{15000};
     SafetyConfig safety_cfg{};
     FollowMeConfig follow_cfg{};
 };
@@ -65,12 +69,28 @@ private:
         TimestampMs last_rx_ms{0};
     };
 
+    struct ActiveCaptureJob {
+        bool active{false};
+        int pid{-1};
+        int stdout_fd{-1};
+        int stderr_fd{-1};
+        std::string request_id;
+        TimestampMs started_ms{0};
+        std::string stdout_buf;
+        std::string stderr_buf;
+    };
+
     static TimestampMs monotonicNowMs();
     static bool sendAll(int fd, const std::string& data);
 
     void acceptPendingClients(TimestampMs now_ms);
     void readFromClients(TimestampMs now_ms);
     void handleCommandLine(ClientConn& client, const std::string& line, TimestampMs now_ms);
+    bool startCaptureJob(const std::string& request_id, TimestampMs now_ms, std::string& out_error);
+    void handleFetchImage(ClientConn& client, const std::string& request_id, TimestampMs now_ms);
+    void pollCaptureJob(TimestampMs now_ms);
+    void cleanupCaptureJob(bool force_kill);
+    void broadcastRawLine(const std::string& line);
     void stepControlLoop(TimestampMs now_ms);
     void broadcastTelemetry(TimestampMs now_ms);
     void closeClient(size_t index);
@@ -84,6 +104,8 @@ private:
     uint16_t bound_port_{0};
     std::atomic<bool> running_{false};
     std::vector<ClientConn> clients_;
+    ActiveCaptureJob capture_job_{};
+    std::vector<std::pair<std::string, std::string>> completed_captures_;
 
     RobotPoseEstimate sim_pose_{};
     TimestampMs last_tick_ms_{0};

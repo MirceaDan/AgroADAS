@@ -2,65 +2,616 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="#0E1419"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:padding="10dp">
 
+    <!-- Top Brand & Glanceable Status Bar -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="horizontal"
+        android:background="#162028"
         android:gravity="center_vertical"
-        android:layout_marginBottom="4dp">
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="8dp">
 
-        <EditText
-            android:id="@+id/etServerAddress"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:hint="192.168.4.1:8765"
-            android:inputType="textUri"
-            android:singleLine="true"
-            android:text="192.168.4.1:8765"
-            android:textSize="13sp" />
-
-        <Button
-            android:id="@+id/btnToggleBackend"
+        <TextView
+            android:id="@+id/tvBrandTitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:text="Connect TCP"
-            android:textSize="12sp" />
+            android:text="AgroADAS"
+            android:textColor="#ECF2F6"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvConnectionBadge"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="SIMULATED · READY"
+            android:textColor="#66BB6A"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvBatteryBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="BAT 88%"
+            android:textColor="#CFD8DC"
+            android:textSize="13sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/tvConnectionAndBattery"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="SIMULATED | Battery: --% | Scale: --"
-        android:textStyle="bold"
-        android:textSize="14sp" />
-
-    <TextView
-        android:id="@+id/tvTaskAndSafety"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:text="Task: NONE | State: IDLE | Fault: NONE | Progress: 0%"
-        android:textSize="13sp" />
-
-    <com.agroadas.controller.RobotMapView
-        android:id="@+id/robotMapView"
+    <!-- Primary Content Container (5 sections) -->
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1"
         android:layout_marginTop="8dp"
-        android:layout_marginBottom="8dp" />
+        android:layout_weight="1">
 
-    <Spinner
-        android:id="@+id/spinnerTask"
+        <!-- 1. HOME SCREEN: 3D Tractor Showcase -->
+        <LinearLayout
+            android:id="@+id/sectionHome"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical">
+
+            <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:background="#0F161C">
+
+                <com.agroadas.controller.Tractor3DView
+                    android:id="@+id/tractor3dView"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent" />
+
+                <TextView
+                    android:id="@+id/tvHomeModePill"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="top|start"
+                    android:layout_margin="10dp"
+                    android:background="#AA162028"
+                    android:paddingHorizontal="10dp"
+                    android:paddingVertical="4dp"
+                    android:text="SIMULATION"
+                    android:textColor="#B0BEC5"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="bottom|end"
+                    android:layout_margin="10dp"
+                    android:background="#8810161C"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="3dp"
+                    android:text="Drag to orbit 3D"
+                    android:textColor="#90A4AE"
+                    android:textSize="11sp" />
+            </FrameLayout>
+
+            <!-- Concise Vehicle Status Strip -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="#162028"
+                android:orientation="vertical"
+                android:padding="10dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/tvHomeTask"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Task: NONE"
+                        android:textColor="#ECF2F6"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvHomeState"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="State: IDLE"
+                        android:textColor="#81C784"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/homeProgressRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:visibility="gone">
+
+                    <ProgressBar
+                        android:id="@+id/pbMissionProgress"
+                        style="?android:attr/progressBarStyleHorizontal"
+                        android:layout_width="0dp"
+                        android:layout_height="8dp"
+                        android:layout_weight="1"
+                        android:max="100"
+                        android:progress="0"
+                        android:progressTint="#43A047" />
+
+                    <TextView
+                        android:id="@+id/tvHomeProgressPct"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="0%"
+                        android:textColor="#CFD8DC"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <!-- Home Shortcut Actions -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnHomeCaptureShortcut"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:backgroundTint="#2E5E46"
+                        android:text="Capture Image"
+                        android:textAllCaps="false"
+                        android:textColor="#FFFFFF"
+                        android:textSize="12sp" />
+
+                    <Button
+                        android:id="@+id/btnHomeOpenMap"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:backgroundTint="#243442"
+                        android:text="Select Work Area"
+                        android:textAllCaps="false"
+                        android:textColor="#ECF2F6"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 2. MAP / WORK AREA SECTION -->
+        <LinearLayout
+            android:id="@+id/sectionMap"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/tvMapStatusBanner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="#1A2630"
+                android:padding="8dp"
+                android:text="Map initializing..."
+                android:textColor="#CFD8DC"
+                android:textSize="12sp" />
+
+            <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginTop="6dp"
+                android:layout_weight="1">
+
+                <FrameLayout
+                    android:id="@+id/googleMapContainer"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent" />
+
+                <com.agroadas.controller.MapDrawingOverlayView
+                    android:id="@+id/mapDrawingOverlay"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent" />
+
+                <com.agroadas.controller.RobotMapView
+                    android:id="@+id/robotMapView"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:visibility="gone" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/tvWorkAreaSummary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Work Area: none selected (0.0 m²)"
+                android:textColor="#FFE082"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnToggleDrawMode"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_weight="1.4"
+                    android:backgroundTint="#2E5E46"
+                    android:text="Select Area"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnConfirmArea"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#1E6091"
+                    android:text="Confirm"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnUndoAreaPoint"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_weight="0.8"
+                    android:backgroundTint="#2A3640"
+                    android:text="Undo"
+                    android:textAllCaps="false"
+                    android:textColor="#ECF2F6"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnClearArea"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_weight="0.8"
+                    android:backgroundTint="#2A3640"
+                    android:text="Clear"
+                    android:textAllCaps="false"
+                    android:textColor="#ECF2F6"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnRecenterMap"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#243442"
+                    android:text="Recenter GPS / Robot"
+                    android:textAllCaps="false"
+                    android:textColor="#ECF2F6"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnToggleMapFallback"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#243442"
+                    android:text="Use Local Grid"
+                    android:textAllCaps="false"
+                    android:textColor="#ECF2F6"
+                    android:textSize="11sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 3. CAMERA / IMAGE CAPTURE SECTION -->
+        <LinearLayout
+            android:id="@+id/sectionCamera"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#141D24"
+            android:orientation="vertical"
+            android:padding="12dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Raspberry Pi Camera Capture (capture.py)"
+                android:textColor="#ECF2F6"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvCaptureStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Ready to capture from Raspberry Pi camera (capture.py)"
+                android:textColor="#B0BEC5"
+                android:textSize="13sp" />
+
+            <ProgressBar
+                android:id="@+id/pbCaptureBusy"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="6dp"
+                android:layout_marginTop="6dp"
+                android:indeterminate="true"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnCaptureImage"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginTop="10dp"
+                android:backgroundTint="#2E6F4E"
+                android:text="Capture Image"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginTop="10dp"
+                android:layout_weight="1"
+                android:background="#0B1014">
+
+                <ImageView
+                    android:id="@+id/ivCapturedImage"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="Captured image from Raspberry Pi"
+                    android:scaleType="fitCenter" />
+
+                <TextView
+                    android:id="@+id/tvNoImagePlaceholder"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:gravity="center"
+                    android:padding="16dp"
+                    android:text="No captured image retrieved yet.\nConnect via TCP and press Capture Image."
+                    android:textColor="#78909C"
+                    android:textSize="13sp" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/tvCaptureMeta"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Path: —"
+                android:textColor="#90A4AE"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- 4. TASKS & DETAILED TELEMETRY SECTION -->
+        <ScrollView
+            android:id="@+id/sectionTasks"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#141D24"
+            android:padding="12dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Operating Mode &amp; Task Selection"
+                    android:textColor="#ECF2F6"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <Spinner
+                    android:id="@+id/spinnerTask"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="8dp"
+                    android:background="#22303C" />
+
+                <Button
+                    android:id="@+id/btnRestart"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="10dp"
+                    android:backgroundTint="#37474F"
+                    android:text="Authorized Restart (Clear STOP Latch)"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="Detailed Robot Telemetry"
+                    android:textColor="#ECF2F6"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvDetailedTelemetry"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:background="#0D1318"
+                    android:fontFamily="monospace"
+                    android:padding="10dp"
+                    android:text="Waiting for telemetry..."
+                    android:textColor="#B0BEC5"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- 5. SETTINGS & CONNECTION SECTION -->
+        <ScrollView
+            android:id="@+id/sectionSettings"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#141D24"
+            android:padding="12dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Raspberry Pi TCP Connection"
+                    android:textColor="#ECF2F6"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <EditText
+                    android:id="@+id/etServerAddress"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="#22303C"
+                    android:hint="192.168.4.1:8765"
+                    android:inputType="textUri"
+                    android:padding="10dp"
+                    android:singleLine="true"
+                    android:text="192.168.4.1:8765"
+                    android:textColor="#FFFFFF"
+                    android:textColorHint="#78909C"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/btnToggleBackend"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="8dp"
+                    android:backgroundTint="#2E6F4E"
+                    android:text="Connect TCP"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF" />
+
+                <TextView
+                    android:id="@+id/tvSettingsDiagnostics"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:background="#0D1318"
+                    android:padding="10dp"
+                    android:text="TCP &amp; Map Diagnostics"
+                    android:textColor="#90A4AE"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
+
+    <!-- Bottom Navigation Bar (5 sections) -->
+    <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content" />
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal">
 
+        <Button
+            android:id="@+id/navHome"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_weight="1"
+            android:backgroundTint="#2E5E46"
+            android:padding="2dp"
+            android:text="Home"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/navMap"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_marginStart="3dp"
+            android:layout_weight="1"
+            android:backgroundTint="#1E2B35"
+            android:padding="2dp"
+            android:text="Map"
+            android:textAllCaps="false"
+            android:textColor="#CFD8DC"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/navCamera"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_marginStart="3dp"
+            android:layout_weight="1"
+            android:backgroundTint="#1E2B35"
+            android:padding="2dp"
+            android:text="Camera"
+            android:textAllCaps="false"
+            android:textColor="#CFD8DC"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/navTasks"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_marginStart="3dp"
+            android:layout_weight="1"
+            android:backgroundTint="#1E2B35"
+            android:padding="2dp"
+            android:text="Tasks"
+            android:textAllCaps="false"
+            android:textColor="#CFD8DC"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/navSettings"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_marginStart="3dp"
+            android:layout_weight="1"
+            android:backgroundTint="#1E2B35"
+            android:padding="2dp"
+            android:text="Settings"
+            android:textAllCaps="false"
+            android:textColor="#CFD8DC"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <!-- Persistent Mission Controls (always accessible) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -70,57 +621,48 @@
         <Button
             android:id="@+id/btnStart"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="40dp"
             android:layout_weight="1"
-            android:text="Start" />
+            android:backgroundTint="#2E6F4E"
+            android:text="Start"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp" />
 
         <Button
             android:id="@+id/btnPause"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
+            android:layout_height="40dp"
             android:layout_marginStart="4dp"
-            android:text="Pause" />
+            android:layout_weight="1"
+            android:backgroundTint="#37474F"
+            android:text="Pause"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp" />
 
         <Button
             android:id="@+id/btnCancel"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
+            android:layout_height="40dp"
             android:layout_marginStart="4dp"
-            android:text="Cancel" />
+            android:layout_weight="1"
+            android:backgroundTint="#37474F"
+            android:text="Cancel"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp" />
     </LinearLayout>
 
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:orientation="horizontal">
-
-        <Button
-            android:id="@+id/btnClearArea"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="Clear Area" />
-
-        <Button
-            android:id="@+id/btnRestart"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:layout_marginStart="4dp"
-            android:text="Auth Restart" />
-    </LinearLayout>
-
+    <!-- Persistent High-Priority IMMEDIATE STOP (never hidden) -->
     <Button
         android:id="@+id/btnStop"
         android:layout_width="match_parent"
-        android:layout_height="56dp"
-        android:layout_marginTop="8dp"
+        android:layout_height="52dp"
+        android:layout_marginTop="6dp"
         android:backgroundTint="#C62828"
         android:text="IMMEDIATE STOP"
         android:textColor="#FFFFFF"
-        android:textStyle="bold"
-        android:textSize="16sp" />
+        android:textSize="16sp"
+        android:textStyle="bold" />
 </LinearLayout>

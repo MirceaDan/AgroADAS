@@ -40,6 +40,8 @@ class TcpRobotClient(
     private val latestTelemetry = AtomicReference(
         disconnectedSnapshot("TCP $host:$port")
     )
+    private val captureState = AtomicReference(CaptureState())
+    private val captureSeq = AtomicLong(0L)
 
     private var ioThread: Thread? = null
     private var txThread: Thread? = null
@@ -80,6 +82,34 @@ class TcpRobotClient(
             else -> "TCP $host:$port"
         }
         return snap.copy(connected = isOnline, backendLabel = label)
+    }
+
+    override fun currentCaptureState(): CaptureState = captureState.get()
+
+    override fun requestImageCapture(): CaptureState {
+        val current = captureState.get()
+        if (current.isBusy) {
+            return current
+        }
+        val now = System.currentTimeMillis()
+        if (!socketConnected.get()) {
+            val failed = CaptureState(
+                status = CaptureStatus.CAPTURE_FAILED,
+                errorMessage = "Robot is not connected over TCP ($host:$port).",
+                updatedAtMs = now
+            )
+            captureState.set(failed)
+            return failed
+        }
+        val reqId = "cap_${now}_${captureSeq.incrementAndGet()}"
+        val inProgress = CaptureState(
+            status = CaptureStatus.IN_PROGRESS,
+            requestId = reqId,
+            updatedAtMs = now
+        )
+        captureState.set(inProgress)
+        enqueue(ProtocolCodec.buildCaptureImageCommand(reqId, now))
+        return inProgress
     }
 
     override fun startFollowMe() {
@@ -190,6 +220,11 @@ class TcpRobotClient(
                 )
                 while (running.get()) {
                     val line = reader.readLine() ?: break
+                    val capMsg = ProtocolCodec.parseCaptureMessage(line)
+                    if (capMsg != null) {
+                        handleCaptureMessage(capMsg)
+                        continue
+                    }
                     val parsed = ProtocolCodec.parseTelemetryJson(line, "TCP $host:$port")
                     if (parsed != null) {
                         lastTelemetryRxMs.set(System.currentTimeMillis())
@@ -207,6 +242,89 @@ class TcpRobotClient(
                     Thread.sleep(reconnectDelayMs)
                 } catch (_: InterruptedException) {
                     break
+                }
+            }
+        }
+    }
+
+    private fun handleCaptureMessage(msg: CaptureProtocolMessage) {
+        val now = System.currentTimeMillis()
+        when (msg) {
+            is CaptureProtocolMessage.Ack -> {
+                if (msg.ok) {
+                    val prev = captureState.get()
+                    if (prev.requestId == msg.requestId && prev.status == CaptureStatus.IN_PROGRESS) {
+                        captureState.set(prev.copy(status = CaptureStatus.REQUEST_ACCEPTED, updatedAtMs = now))
+                    }
+                } else {
+                    captureState.set(
+                        CaptureState(
+                            status = CaptureStatus.CAPTURE_FAILED,
+                            requestId = msg.requestId.ifEmpty { captureState.get().requestId },
+                            errorMessage = msg.error.ifEmpty { "Capture request rejected by server" },
+                            updatedAtMs = now
+                        )
+                    )
+                }
+            }
+            is CaptureProtocolMessage.Result -> {
+                if (msg.ok) {
+                    captureState.set(
+                        CaptureState(
+                            status = CaptureStatus.CAPTURE_SUCCEEDED,
+                            requestId = msg.requestId,
+                            imagePath = msg.imagePath,
+                            exitCode = msg.exitCode,
+                            updatedAtMs = now
+                        )
+                    )
+                    // Automatically request the captured JPEG bytes over TCP
+                    enqueue(ProtocolCodec.buildFetchImageCommand(msg.requestId, now))
+                } else {
+                    captureState.set(
+                        CaptureState(
+                            status = CaptureStatus.CAPTURE_FAILED,
+                            requestId = msg.requestId,
+                            imagePath = msg.imagePath.ifEmpty { null },
+                            errorMessage = msg.error.ifEmpty { "Capture failed (${msg.status})" },
+                            exitCode = msg.exitCode,
+                            updatedAtMs = now
+                        )
+                    )
+                }
+            }
+            is CaptureProtocolMessage.ImageData -> {
+                if (msg.ok && msg.imageBytes != null) {
+                    captureState.set(
+                        CaptureState(
+                            status = CaptureStatus.IMAGE_RETRIEVED,
+                            requestId = msg.requestId,
+                            imagePath = msg.imagePath.ifEmpty { captureState.get().imagePath },
+                            imageBytes = msg.imageBytes,
+                            mimeType = msg.mimeType,
+                            exitCode = 0,
+                            updatedAtMs = now
+                        )
+                    )
+                } else {
+                    val prev = captureState.get()
+                    if (prev.status == CaptureStatus.CAPTURE_SUCCEEDED && prev.requestId == msg.requestId) {
+                        captureState.set(
+                            prev.copy(
+                                errorMessage = "Captured on Pi (${prev.imagePath}), but image retrieval failed: ${msg.error}",
+                                updatedAtMs = now
+                            )
+                        )
+                    } else {
+                        captureState.set(
+                            CaptureState(
+                                status = CaptureStatus.CAPTURE_FAILED,
+                                requestId = msg.requestId,
+                                errorMessage = msg.error.ifEmpty { "Failed to retrieve captured image" },
+                                updatedAtMs = now
+                            )
+                        )
+                    }
                 }
             }
         }

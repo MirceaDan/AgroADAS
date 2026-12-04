@@ -18,13 +18,34 @@ Every command MUST include `"protocol_version": "1.0"`, `"command"`, and `"times
 | `RESUME` | — | Resumes paused task if no STOP/fault is latched |
 | `CANCEL` | — | Cancels active task and returns to `IDLE` |
 | `AUTHORIZED_RESTART` | `"auth_key"` | Clears latched STOP/fault only if key matches and all preflight checks pass |
+| `CAPTURE_IMAGE` | `"request_id"` (alphanumeric/`_`/`-`, 1..64 chars) | Triggers `scripts/capture.py --once --no-startup-delay --skip-daylight-check --output-dir <dir>` asynchronously without blocking telemetry or safety STOP |
+| `FETCH_IMAGE` | `"request_id"` | Retrieves the captured image for a previously succeeded `request_id` (tracked in bounded server registry; max 4 MiB; base64-encoded) |
 
 Example:
 ```json
 {"protocol_version":"1.0","command":"START_COVERAGE","task":"MOWING","timestamp_ms":1700000000,"work_area":[[0.0,0.0],[5.0,0.0],[5.0,4.0],[0.0,4.0]]}
 ```
 
-### 1.2 C++ Core → Android Telemetry
+### 1.2 C++ Core → Android Capture & Image Retrieval Frames
+
+1. Immediate acknowledgement to `CAPTURE_IMAGE`:
+```json
+{"protocol_version":"1.0","type":"ack","command":"CAPTURE_IMAGE","request_id":"cap_1","status":"ACCEPTED","ok":true,"error":"","timestamp_ms":1700000010}
+```
+(If another capture is already running, replies `type: "error"`, `status: "REJECTED"`, `ok: false`.)
+
+2. Asynchronous completion result once `capture.py` exits (or times out):
+```json
+{"protocol_version":"1.0","type":"capture_result","request_id":"cap_1","status":"SUCCEEDED","ok":true,"image_path":"20260727_140000.jpg","exit_code":0,"error":"","timestamp_ms":1700001200}
+```
+(`status` is `"SUCCEEDED"`, `"FAILED"`, or `"TIMEOUT"`.)
+
+3. Response to `FETCH_IMAGE`:
+```json
+{"protocol_version":"1.0","type":"image_data","request_id":"cap_1","status":"IMAGE_RETRIEVED","ok":true,"image_path":"20260727_140000.jpg","mime_type":"image/jpeg","size_bytes":24512,"image_base64":"...","error":"","timestamp_ms":1700001250}
+```
+
+### 1.3 C++ Core → Android Telemetry
 
 Published at 10 Hz:
 ```json

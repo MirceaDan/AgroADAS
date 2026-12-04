@@ -45,4 +45,13 @@ class SimulatedRobotBackendTest {
         assertTrue(json.contains("\"task\":\"PLOWING\""))
         assertTrue(json.contains("\"work_area\""))
     }
+
+    @Test
+    fun simulatedBackendDoesNotFabricateCameraImages() {
+        val backend = SimulatedRobotBackend()
+        val result = backend.requestImageCapture()
+        assertEquals(CaptureStatus.CAPTURE_FAILED, result.status)
+        assertTrue((result.errorMessage ?: "").contains("TCP", ignoreCase = true))
+        assertTrue(result.imageBytes == null)
+    }
 }

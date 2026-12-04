@@ -181,6 +181,22 @@ bool parseAndroidCommandJson(const std::string& json_line, AndroidCommand& out_c
     } else if (cmd == "AUTHORIZED_RESTART") {
         out_cmd.type = AndroidCommandType::AUTHORIZED_RESTART;
         extractStringField(json_line, "auth_key", out_cmd.auth_key);
+    } else if (cmd == "CAPTURE_IMAGE" || cmd == "FETCH_IMAGE") {
+        out_cmd.type = (cmd == "CAPTURE_IMAGE")
+                           ? AndroidCommandType::CAPTURE_IMAGE
+                           : AndroidCommandType::FETCH_IMAGE;
+        if (!extractStringField(json_line, "request_id", out_cmd.request_id) ||
+            out_cmd.request_id.empty() || out_cmd.request_id.size() > 64) {
+            out_error = cmd + " requires valid request_id (1-64 chars)";
+            return false;
+        }
+        for (char c : out_cmd.request_id) {
+            const bool ok = std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_';
+            if (!ok) {
+                out_error = cmd + " request_id contains invalid characters";
+                return false;
+            }
+        }
     } else {
         out_error = "Unknown command: " + cmd;
         return false;

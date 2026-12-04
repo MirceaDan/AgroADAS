@@ -235,6 +235,27 @@ void testProtocolRoundTripAndChecksum() {
     assert(cmd.task_type == TaskType::PLOWING);
     assert(cmd.work_area.vertices.size() == 4);
 
+    // CAPTURE_IMAGE & FETCH_IMAGE validation
+    AndroidCommand cap_cmd{};
+    assert(parseAndroidCommandJson(
+        R"({"protocol_version":"1.0","command":"CAPTURE_IMAGE","request_id":"cap_2026-01_001","timestamp_ms":999})",
+        cap_cmd, err));
+    assert(cap_cmd.type == AndroidCommandType::CAPTURE_IMAGE);
+    assert(cap_cmd.request_id == "cap_2026-01_001");
+    assert(parseAndroidCommandJson(
+        R"({"protocol_version":"1.0","command":"FETCH_IMAGE","request_id":"cap_2026-01_001","timestamp_ms":1000})",
+        cap_cmd, err));
+    assert(cap_cmd.type == AndroidCommandType::FETCH_IMAGE);
+    assert(cap_cmd.request_id == "cap_2026-01_001");
+    assert(!parseAndroidCommandJson(
+        R"({"protocol_version":"1.0","command":"CAPTURE_IMAGE","timestamp_ms":999})", cap_cmd, err));
+    assert(!parseAndroidCommandJson(
+        R"({"protocol_version":"1.0","command":"CAPTURE_IMAGE","request_id":"bad;rm -rf /","timestamp_ms":999})",
+        cap_cmd, err));
+    assert(!parseAndroidCommandJson(
+        R"({"protocol_version":"1.0","command":"FETCH_IMAGE","request_id":"../etc/passwd","timestamp_ms":999})",
+        cap_cmd, err));
+
     assert(!parseAndroidCommandJson(R"({"protocol_version":"9.9","command":"STOP"})", cmd, err));
 
     std::string frame = encodeMcuCommandFrame(7, VelocityCommand{0.5, -0.2, 0.0, 1000},

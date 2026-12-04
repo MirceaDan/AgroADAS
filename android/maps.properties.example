@@ -1,0 +1,3 @@
+# Copy this file to android/maps.properties (untracked) or set the AGROADAS_MAPS_API_KEY
+# environment variable before building. Never commit a real Google Maps API key.
+MAPS_API_KEY=YOUR_GOOGLE_MAPS_ANDROID_API_KEY

@@ -266,3 +266,167 @@ def test_simulated_android_end_to_end_session():
         if client is not None:
             client.close()
         _stop_server(proc)
+
+
+def _wait_for_message(client: SimulatedAndroidTcpClient, msg_type: str, request_id: str, timeout: float = 5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        msg = client.recv_json(timeout=max(0.2, deadline - time.monotonic()))
+        if msg.get("type") == msg_type and msg.get("request_id") == request_id:
+            return msg
+    raise TimeoutError(f"Timed out waiting for {msg_type} for {request_id}")
+
+
+def test_capture_image_success_retrieval_duplicate_safety_and_errors(tmp_path):
+    import base64
+
+    # 1. Mock script: sleeps 0.35s, writes a JPEG-like payload, prints CAPTURED_PATH=...
+    ok_script = tmp_path / "mock_capture_ok.py"
+    ok_script.write_text(
+        "import argparse, os, time\n"
+        "p = argparse.ArgumentParser()\n"
+        "p.add_argument('--once', action='store_true')\n"
+        "p.add_argument('--no-startup-delay', action='store_true')\n"
+        "p.add_argument('--skip-daylight-check', action='store_true')\n"
+        "p.add_argument('--output-dir', default='.')\n"
+        "a = p.parse_args()\n"
+        "time.sleep(0.35)\n"
+        "os.makedirs(a.output_dir, exist_ok=True)\n"
+        "out = os.path.join(a.output_dir, 'test_capture.jpg')\n"
+        "open(out, 'wb').write(b'\\xff\\xd8\\xff\\xe0FAKEJPEG\\xff\\xd9')\n"
+        "print(f'CAPTURED_PATH={out}', flush=True)\n"
+    )
+    out_dir = tmp_path / "out"
+
+    proc, port = _start_server(
+        [
+            "--comms-timeout",
+            "1500",
+            "--capture-script",
+            str(ok_script),
+            "--capture-dir",
+            str(out_dir),
+            "--capture-timeout-ms",
+            "4000",
+        ]
+    )
+    try:
+        client = SimulatedAndroidTcpClient("127.0.0.1", port)
+        try:
+            client.wait_for_telemetry(lambda m: m["protocol_version"] == "1.0")
+
+            # Invalid request_id rejected
+            ack = client.send_and_expect_ack(
+                {"protocol_version": "1.0", "command": "CAPTURE_IMAGE", "request_id": "bad;id", "timestamp_ms": 100}
+            )
+            assert ack["ok"] is False
+
+            # Valid capture request accepted
+            ack = client.send_and_expect_ack(
+                {"protocol_version": "1.0", "command": "CAPTURE_IMAGE", "request_id": "req-001", "timestamp_ms": 101}
+            )
+            assert ack["ok"] is True
+            assert ack["status"] == "ACCEPTED"
+            assert ack["request_id"] == "req-001"
+
+            # Duplicate request while capture is running must be rejected
+            dup_ack = client.send_and_expect_ack(
+                {"protocol_version": "1.0", "command": "CAPTURE_IMAGE", "request_id": "req-002", "timestamp_ms": 102}
+            )
+            assert dup_ack["ok"] is False
+            assert "in progress" in dup_ack["error"].lower()
+
+            # Safety STOP must still respond immediately while capture is running
+            stop_ack = client.send_and_expect_ack(
+                {"protocol_version": "1.0", "command": "STOP", "timestamp_ms": 103}
+            )
+            assert stop_ack["ok"] is True
+
+            # Capture still finishes and emits capture_result
+            result = _wait_for_message(client, "capture_result", "req-001")
+            assert result["ok"] is True
+            assert result["status"] == "SUCCEEDED"
+            assert result["exit_code"] == 0
+            assert result["image_path"].endswith("test_capture.jpg")
+            assert Path(result["image_path"]).is_file()
+
+            # Image retrieval over TCP via FETCH_IMAGE returns exact bytes
+            client.send(
+                {"protocol_version": "1.0", "command": "FETCH_IMAGE", "request_id": "req-001", "timestamp_ms": 104}
+            )
+            img_msg = _wait_for_message(client, "image_data", "req-001")
+            assert img_msg["ok"] is True
+            assert img_msg["status"] == "IMAGE_RETRIEVED"
+            assert img_msg["mime_type"] == "image/jpeg"
+            assert base64.b64decode(img_msg["image_base64"]) == b"\xff\xd8\xff\xe0FAKEJPEG\xff\xd9"
+
+            # Unknown request_id returns clean failure without exposing arbitrary files
+            client.send(
+                {"protocol_version": "1.0", "command": "FETCH_IMAGE", "request_id": "unknown-req", "timestamp_ms": 105}
+            )
+            miss_msg = _wait_for_message(client, "image_data", "unknown-req")
+            assert miss_msg["ok"] is False
+            assert miss_msg["status"] == "FAILED"
+        finally:
+            client.close()
+    finally:
+        _stop_server(proc)
+
+    # 2. Failing script -> FAILED capture_result
+    fail_script = tmp_path / "mock_capture_fail.py"
+    fail_script.write_text("import sys\nprint('Camera not found', file=sys.stderr)\nsys.exit(2)\n")
+    proc, port = _start_server(["--capture-script", str(fail_script), "--capture-dir", str(out_dir)])
+    try:
+        client = SimulatedAndroidTcpClient("127.0.0.1", port)
+        try:
+            ack = client.send_and_expect_ack(
+                {"protocol_version": "1.0", "command": "CAPTURE_IMAGE", "request_id": "req-fail", "timestamp_ms": 200}
+            )
+            assert ack["ok"] is True
+            res = _wait_for_message(client, "capture_result", "req-fail")
+            assert res["ok"] is False
+            assert res["status"] == "FAILED"
+            assert res["exit_code"] == 2
+            assert "Camera not found" in res["error"]
+        finally:
+            client.close()
+    finally:
+        _stop_server(proc)
+
+    # 3. Timeout script -> TIMEOUT capture_result
+    slow_script = tmp_path / "mock_capture_slow.py"
+    slow_script.write_text("import time\ntime.sleep(5)\n")
+    proc, port = _start_server(
+        ["--capture-script", str(slow_script), "--capture-dir", str(out_dir), "--capture-timeout-ms", "400"]
+    )
+    try:
+        client = SimulatedAndroidTcpClient("127.0.0.1", port)
+        try:
+            ack = client.send_and_expect_ack(
+                {"protocol_version": "1.0", "command": "CAPTURE_IMAGE", "request_id": "req-to", "timestamp_ms": 300}
+            )
+            assert ack["ok"] is True
+            res = _wait_for_message(client, "capture_result", "req-to", timeout=3.0)
+            assert res["ok"] is False
+            assert res["status"] == "TIMEOUT"
+        finally:
+            client.close()
+    finally:
+        _stop_server(proc)
+
+    # 4. Missing script -> immediate REJECTED error ack
+    proc, port = _start_server(
+        ["--capture-script", str(tmp_path / "does_not_exist.py"), "--capture-dir", str(out_dir)]
+    )
+    try:
+        client = SimulatedAndroidTcpClient("127.0.0.1", port)
+        try:
+            ack = client.send_and_expect_ack(
+                {"protocol_version": "1.0", "command": "CAPTURE_IMAGE", "request_id": "req-miss", "timestamp_ms": 400}
+            )
+            assert ack["ok"] is False
+            assert "not found" in ack["error"].lower()
+        finally:
+            client.close()
+    finally:
+        _stop_server(proc)

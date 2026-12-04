@@ -20,7 +20,9 @@ enum class AndroidCommandType {
     PAUSE = 5,
     RESUME = 6,
     CANCEL = 7,
-    AUTHORIZED_RESTART = 8
+    AUTHORIZED_RESTART = 8,
+    CAPTURE_IMAGE = 9,
+    FETCH_IMAGE = 10
 };
 
 struct AndroidCommand {
@@ -29,6 +31,7 @@ struct AndroidCommand {
     TaskType task_type{TaskType::NONE};
     Polygon2D work_area{};
     std::string auth_key;
+    std::string request_id;
     TimestampMs timestamp_ms{0};
 };
 
