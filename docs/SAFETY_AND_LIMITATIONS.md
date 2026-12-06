@@ -28,3 +28,7 @@
 - **Monocular Scale Ambiguity**: Pure monocular VO (`mapping/evaluate_sequence.py`) empirically exhibits unscaled/sign-ambiguous `RELATIVE` displacement (`scale_uncertainty = 1.0`). Metric coverage tasks require wheel odometry/IMU scale fusion (`METRIC`).
 - **Android APK Runtime Verification**: The debug APK (`android/app/build/outputs/apk/debug/app-debug.apk`) compiles, passes JUnit tests (`SimulatedRobotBackendTest`), and passes `aapt2`/`apksigner` verification (`minSdk 29`, `targetSdk 34`), but no physical Android device or emulator was available on this host (`adb devices` empty). The backend is simulated and has not been tested against physical robot hardware.
 - **Hardware Validation**: No physical Raspberry Pi 5, camera, microcontroller, or actuator tests have been executed.
+
+## 4. Experimental Visual Tractor Initialization
+
+The phone-camera "Visual tractor init (experimental)" flow (see `docs/research/AGROADAS_VISUAL_GEOLOCALIZATION.md`) only proposes a one-shot initial position that the user may confirm on the map. It is held phone-side, is never read by `PreflightGate`, is never sent to the robot, and issues no motion commands. It does not clear or bypass the STOP latch, 2D-pose requirement, obstacle checks, or approach-distance gate, and is shown as potentially stale once the robot moves. The supplied YOLO weights are not validated for ground-level imagery and no field accuracy has been measured.
