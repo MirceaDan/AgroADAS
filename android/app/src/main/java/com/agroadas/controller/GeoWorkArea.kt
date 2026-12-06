@@ -201,8 +201,14 @@ object WorkAreaPersistence {
 
 /**
  * Manages the geographic work-area polygon lifecycle independently of MapView/screen state.
- * Because vertices are stored strictly as WGS84 [GeoPoint]s, zooming or panning the map
- * never distorts or resets the selected work area.
+ * Vertices are WGS84 [GeoPoint]s, so zooming or panning never distorts the work area.
+ *
+ * Two strictly separate collections exist (single source of truth for each):
+ *  - the **draft**: the in-progress, unconfirmed drawing (Undo / Clear operate only here);
+ *  - the **confirmed** work area: the only geometry the coverage planner and persistence see.
+ *
+ * Undo semantics: one drawing operation = one stroke (a tap adds one vertex, a finger drag adds
+ * a run of vertices). [undo] removes the whole last stroke; [undoLastPoint] removes one vertex.
  */
 class WorkAreaSession(
     private val minSampleSpacingM: Double = 0.45
@@ -210,18 +216,38 @@ class WorkAreaSession(
     var drawingModeEnabled: Boolean = false
         private set
 
-    var confirmed: Boolean = false
-        private set
+    private val _draft = mutableListOf<GeoPoint>()
+    private val strokeStarts = mutableListOf<Int>()
+    private var strokePending = false
+    private val _confirmed = mutableListOf<GeoPoint>()
 
-    private val _vertices = mutableListOf<GeoPoint>()
+    /** In-progress, unconfirmed drawing only. */
+    val draftVertices: List<GeoPoint> get() = _draft.toList()
+
+    /** The persisted/confirmed polygon only (empty if none). */
+    val confirmedVertices: List<GeoPoint> get() = _confirmed.toList()
+
+    val hasDraft: Boolean get() = _draft.isNotEmpty()
+    val hasConfirmedArea: Boolean get() = _confirmed.isNotEmpty()
+
+    /** True when a confirmed area exists and no unconfirmed draft is pending. */
+    val confirmed: Boolean get() = _confirmed.isNotEmpty() && _draft.isEmpty()
+
+    /** Geometry currently shown / validated / measured: the draft if present, else the confirmed area. */
     val vertices: List<GeoPoint>
-        get() = _vertices.toList()
+        get() = if (_draft.isNotEmpty()) _draft.toList() else _confirmed.toList()
 
+    val canUndo: Boolean get() = _draft.isNotEmpty()
+
+    /** Enabling drawing always starts a fresh draft; an abandoned draft is never appended to. */
     fun setDrawingMode(enabled: Boolean) {
+        if (enabled && !drawingModeEnabled) discardDraft()
         drawingModeEnabled = enabled
-        if (enabled) {
-            confirmed = false
-        }
+    }
+
+    /** Marks the start of a new stroke (finger down) so [undo] can revert it as one operation. */
+    fun beginStroke() {
+        if (drawingModeEnabled) strokePending = true
     }
 
     fun addPointFromScreen(
@@ -237,60 +263,85 @@ class WorkAreaSession(
 
     fun addGeoPoint(geo: GeoPoint, enforceMinSpacing: Boolean = false): Boolean {
         if (!drawingModeEnabled) return false
-        if (enforceMinSpacing && _vertices.isNotEmpty()) {
-            val dist = GeoAreaCalculator.distanceMeters(_vertices.last(), geo)
+        if (enforceMinSpacing && _draft.isNotEmpty()) {
+            val dist = GeoAreaCalculator.distanceMeters(_draft.last(), geo)
             if (dist < minSampleSpacingM) return false
         }
-        confirmed = false
-        _vertices.add(geo)
+        if (strokePending) {
+            strokeStarts.add(_draft.size)
+            strokePending = false
+        }
+        _draft.add(geo)
         return true
     }
 
     fun replaceVertex(index: Int, newPoint: GeoPoint): Boolean {
-        if (index !in _vertices.indices) return false
-        confirmed = false
-        _vertices[index] = newPoint
+        if (index !in _draft.indices) return false
+        _draft[index] = newPoint
         return true
     }
 
+    /** Removes the last single draft vertex. */
     fun undoLastPoint(): Boolean {
-        if (_vertices.isEmpty()) return false
-        confirmed = false
-        _vertices.removeAt(_vertices.lastIndex)
+        if (_draft.isEmpty()) return false
+        _draft.removeAt(_draft.lastIndex)
+        strokeStarts.removeAll { it >= _draft.size }
         return true
     }
 
-    fun clear() {
-        _vertices.clear()
-        confirmed = false
+    /** Reverts the most recent drawing operation (last stroke, or last vertex if no strokes recorded). */
+    fun undo(): Boolean {
+        if (_draft.isEmpty()) return false
+        if (strokeStarts.isEmpty()) return undoLastPoint()
+        val start = strokeStarts.removeAt(strokeStarts.lastIndex)
+        while (_draft.size > start) _draft.removeAt(_draft.lastIndex)
+        return true
     }
 
-    fun validate(): PolygonValidationResult = GeoAreaCalculator.validatePolygon(_vertices)
+    private fun discardDraft() {
+        _draft.clear()
+        strokeStarts.clear()
+        strokePending = false
+    }
 
-    fun canConfirm(): Boolean = validate().valid
+    /** Clears the unconfirmed draft and its undo history. The confirmed work area is untouched. */
+    fun clear() = discardDraft()
 
+    /** Explicitly removes the confirmed work area (caller must confirm with the user and delete persisted data). */
+    fun clearConfirmed() {
+        _confirmed.clear()
+    }
+
+    fun validate(): PolygonValidationResult = GeoAreaCalculator.validatePolygon(vertices)
+
+    fun canConfirm(): Boolean = _draft.isNotEmpty() && GeoAreaCalculator.validatePolygon(_draft).valid
+
+    /** Promotes the validated draft to the confirmed work area and discards the draft. */
     fun confirm(): Boolean {
         if (!canConfirm()) return false
-        confirmed = true
+        _confirmed.clear()
+        _confirmed.addAll(_draft)
+        discardDraft()
         drawingModeEnabled = false
         return true
     }
 
     fun restoreConfirmed(persistedVertices: List<GeoPoint>): Boolean {
         if (!GeoAreaCalculator.validatePolygon(persistedVertices).valid) return false
-        _vertices.clear()
-        _vertices.addAll(persistedVertices)
+        discardDraft()
+        _confirmed.clear()
+        _confirmed.addAll(persistedVertices)
         drawingModeEnabled = false
-        confirmed = true
         return true
     }
 
-    fun areaSqMeters(): Double = GeoAreaCalculator.computeAreaSqMeters(_vertices)
+    fun areaSqMeters(): Double = GeoAreaCalculator.computeAreaSqMeters(vertices)
 
     fun formattedArea(): String = GeoAreaCalculator.formatArea(areaSqMeters())
 
+    /** Coverage-planner input: confirmed geometry only, never a draft. */
     fun toLocalMetricPolygon(anchor: GeoAnchor): List<Point2D> =
-        _vertices.map { anchor.geoToLocal(it) }
+        _confirmed.map { anchor.geoToLocal(it) }
 
     fun localRouteToGeo(route: List<Point2D>, anchor: GeoAnchor): List<GeoPoint> =
         route.map { anchor.localToGeo(it) }

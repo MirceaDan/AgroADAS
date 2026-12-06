@@ -72,8 +72,10 @@ class GeoWorkAreaAndMapTest {
         assertTrue(session.confirmed)
         assertFalse(session.drawingModeEnabled)
 
-        // Clear resets state
+        // clear() only discards drafts; explicit clearConfirmed() removes the saved area
         session.clear()
+        assertTrue(session.confirmed)
+        session.clearConfirmed()
         assertTrue(session.vertices.isEmpty())
         assertFalse(session.confirmed)
         assertEquals(0.0, session.areaSqMeters(), 1e-6)

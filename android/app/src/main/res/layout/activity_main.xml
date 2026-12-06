@@ -386,6 +386,26 @@
                     android:textColor="#ECF2F6"
                     android:textSize="11sp" />
             </LinearLayout>
+
+            <Button
+                android:id="@+id/btnVisualInit"
+                android:layout_width="match_parent"
+                android:layout_height="36dp"
+                android:layout_marginTop="4dp"
+                android:backgroundTint="#4A3A6A"
+                android:text="Visual tractor init (experimental)"
+                android:textAllCaps="false"
+                android:textColor="#ECF2F6"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/tvVisualInitStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="Visual init: none"
+                android:textColor="#B39DDB"
+                android:textSize="11sp" />
         </LinearLayout>
 
         <!-- 3. CAMERA / VIDEO RECORDING SECTION -->

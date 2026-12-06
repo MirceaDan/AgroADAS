@@ -12,6 +12,11 @@ import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.SystemClock
+import com.agroadas.controller.visualinit.InitialPositionValidity
+import com.agroadas.controller.visualinit.VisualInitActivity
+import com.agroadas.controller.visualinit.VisualInitHandoff
+import com.agroadas.controller.visualinit.VisualInitSession
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -46,6 +51,9 @@ import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.Marker
 import com.google.android.gms.maps.model.MarkerOptions
+import androidx.appcompat.app.AlertDialog
+import com.google.android.gms.maps.model.Circle
+import com.google.android.gms.maps.model.CircleOptions
 import com.google.android.gms.maps.model.Polygon
 import com.google.android.gms.maps.model.PolygonOptions
 import com.google.android.gms.maps.model.Polyline
@@ -113,11 +121,17 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private val workAreaSession = WorkAreaSession()
     private var geoAnchor: GeoAnchor = GeoAnchor.DEFAULT
     private var googleMap: GoogleMap? = null
-    private var workAreaPolygon: Polygon? = null
+    private var workAreaPolygon: Polygon? = null // confirmed area
+    private var draftPolygon: Polygon? = null
+    private var draftPolyline: Polyline? = null
+    private var draftStartCircle: Circle? = null
     private var plannedRoutePolyline: Polyline? = null
     private var transitRoutePolyline: Polyline? = null
     private var trajectoryPolyline: Polyline? = null
     private var robotMarker: Marker? = null
+    private var visualInitMarker: Marker? = null
+    private val visualInitSession = VisualInitSession()
+    private lateinit var tvVisualInitStatus: TextView
     private var lastUserLocation: GeoPoint? = null
     private var hasCenteredOnUserFix = false
     private var mapFragmentAttached = false
@@ -170,6 +184,22 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         syncLocationStateAndAcquire(requestPermissionIfNeeded = false)
         refreshMapUi()
         refreshSettingsDiagnostics()
+    }
+
+    private val visualInitLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val pending = VisualInitHandoff.pending
+        VisualInitHandoff.pending = null
+        if (res.resultCode == RESULT_OK && pending != null) {
+            // Phone-side record only: not sent to the robot, not consulted by PreflightGate.
+            if (visualInitSession.confirm(pending, SystemClock.elapsedRealtime(), client.currentTelemetry())) {
+                val gp = GeoPoint(pending.latitudeDeg!!, pending.longitudeDeg!!)
+                googleMap?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(gp.lat, gp.lng), 20.0f))
+            }
+        }
+        refreshVisualInitUi(client.currentTelemetry())
+        renderGoogleMapOverlays(client.currentTelemetry())
     }
 
     private val tickRunnable = object : Runnable {
@@ -357,16 +387,16 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             val validation = workAreaSession.validate()
             if (validation.valid && workAreaSession.confirm()) {
                 mapDrawingOverlay.drawingEnabled = false
-                if (workAreaSession.vertices.isNotEmpty()) {
-                    val first = workAreaSession.vertices.first()
+                if (workAreaSession.confirmedVertices.isNotEmpty()) {
+                    val first = workAreaSession.confirmedVertices.first()
                     geoAnchor = GeoAnchor(first.lat, first.lng)
                     try {
                         WorkAreaPersistence.saveToFile(
                             workAreaStorageFile,
                             PersistedWorkArea(
-                                vertices = workAreaSession.vertices,
+                                vertices = workAreaSession.confirmedVertices,
                                 anchor = geoAnchor,
-                                areaSqMeters = workAreaSession.areaSqMeters(),
+                                areaSqMeters = GeoAreaCalculator.computeAreaSqMeters(workAreaSession.confirmedVertices),
                                 savedAtMs = System.currentTimeMillis()
                             )
                         )
@@ -381,20 +411,27 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         }
         findViewById<Button>(R.id.btnUndoAreaPoint).setOnClickListener {
             if (mapControllerState.mode == MapRenderMode.GOOGLE_MAPS) {
-                workAreaSession.undoLastPoint()
+                workAreaSession.undo()
                 refreshMapUi()
                 renderGoogleMapOverlays(client.currentTelemetry())
             }
         }
         findViewById<Button>(R.id.btnClearArea).setOnClickListener {
-            workAreaSession.clear()
-            robotMapView.clearDrawnWorkArea()
-            try {
-                if (workAreaStorageFile.exists()) workAreaStorageFile.delete()
-            } catch (_: Exception) {
+            if (workAreaSession.hasDraft || !workAreaSession.hasConfirmedArea) {
+                // Draft only: the confirmed/persisted work area is never touched here.
+                workAreaSession.clear()
+                mapDrawingOverlay.drawingEnabled = workAreaSession.drawingModeEnabled
+                removeDraftOverlays()
+                refreshMapUi()
+                renderGoogleMapOverlays(client.currentTelemetry())
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle("Delete saved work area?")
+                    .setMessage("This removes the confirmed work area from the map and from storage.")
+                    .setNegativeButton("Keep", null)
+                    .setPositiveButton("Delete") { _, _ -> deleteConfirmedWorkArea() }
+                    .show()
             }
-            refreshMapUi()
-            renderGoogleMapOverlays(client.currentTelemetry())
         }
         btnToggleMapType.setOnClickListener {
             val style = mapControllerState.toggleLayerStyle()
@@ -406,6 +443,10 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             refreshMapUi()
             renderGoogleMapOverlays(client.currentTelemetry())
             refreshSettingsDiagnostics()
+        }
+        tvVisualInitStatus = findViewById(R.id.tvVisualInitStatus)
+        findViewById<Button>(R.id.btnVisualInit).setOnClickListener {
+            visualInitLauncher.launch(Intent(this, VisualInitActivity::class.java))
         }
         findViewById<Button>(R.id.btnRecenterMap).setOnClickListener {
             recenterGoogleMap()
@@ -439,9 +480,29 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         }
     }
 
+    private fun deleteConfirmedWorkArea() {
+        workAreaSession.clearConfirmed()
+        robotMapView.clearDrawnWorkArea()
+        try {
+            if (workAreaStorageFile.exists()) workAreaStorageFile.delete()
+        } catch (_: Exception) {
+        }
+        workAreaPolygon?.remove()
+        workAreaPolygon = null
+        refreshMapUi()
+        renderGoogleMapOverlays(client.currentTelemetry())
+    }
+
+    private fun removeDraftOverlays() {
+        draftPolygon?.remove(); draftPolygon = null
+        draftPolyline?.remove(); draftPolyline = null
+        draftStartCircle?.remove(); draftStartCircle = null
+    }
+
     private fun setupMapDrawingOverlay() {
         mapDrawingOverlay.listener = object : MapDrawingOverlayView.Listener {
             override fun onDrawStart(screenX: Float, screenY: Float) {
+                workAreaSession.beginStroke()
                 addPointFromOverlay(screenX, screenY, enforceSpacing = false)
             }
 
@@ -451,6 +512,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
             override fun onDrawEnd() {
                 refreshMapUi()
+                renderGoogleMapOverlays(client.currentTelemetry())
             }
         }
     }
@@ -748,7 +810,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     }
 
     private fun activeMetricWorkArea(): List<Point2D> {
-        if (mapControllerState.mode == MapRenderMode.GOOGLE_MAPS && workAreaSession.vertices.size >= 3) {
+        if (mapControllerState.mode == MapRenderMode.GOOGLE_MAPS && workAreaSession.confirmedVertices.size >= 3) {
             return workAreaSession.toLocalMetricPolygon(geoAnchor)
         }
         return robotMapView.getDrawnWorkArea()
@@ -835,11 +897,15 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             Color.parseColor(if (workAreaSession.drawingModeEnabled) "#E65100" else "#2E5E46")
         )
         val validation = workAreaSession.validate()
-        btnConfirmArea.isEnabled = validation.valid
+        btnConfirmArea.isEnabled = workAreaSession.canConfirm()
+        findViewById<Button>(R.id.btnUndoAreaPoint).isEnabled = workAreaSession.canUndo
+        findViewById<Button>(R.id.btnClearArea).isEnabled =
+            workAreaSession.hasDraft || workAreaSession.hasConfirmedArea
 
         val pts = workAreaSession.vertices.size
         val status = when {
             workAreaSession.confirmed -> "Confirmed & saved"
+            workAreaSession.hasDraft && pts >= 3 && !validation.valid -> validation.reason
             workAreaSession.drawingModeEnabled -> "Drawing..."
             pts >= 3 && !validation.valid -> validation.reason
             pts >= 3 -> "Ready to confirm"
@@ -857,13 +923,37 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         if (mapControllerState.mode != MapRenderMode.GOOGLE_MAPS) return
 
         workAreaPolygon?.remove()
-        if (workAreaSession.vertices.size >= 3) {
-            val opts = PolygonOptions()
-                .addAll(workAreaSession.vertices.map { LatLng(it.lat, it.lng) })
-                .strokeColor(if (workAreaSession.confirmed) Color.rgb(76, 175, 80) else Color.rgb(255, 202, 40))
-                .strokeWidth(5f)
-                .fillColor(if (workAreaSession.confirmed) Color.argb(65, 76, 175, 80) else Color.argb(55, 255, 202, 40))
-            workAreaPolygon = gMap.addPolygon(opts)
+        workAreaPolygon = null
+        removeDraftOverlays()
+        val confirmedPts = workAreaSession.confirmedVertices
+        if (confirmedPts.size >= 3) {
+            workAreaPolygon = gMap.addPolygon(
+                PolygonOptions()
+                    .addAll(confirmedPts.map { LatLng(it.lat, it.lng) })
+                    .strokeColor(Color.rgb(76, 175, 80))
+                    .strokeWidth(5f)
+                    .fillColor(Color.argb(65, 76, 175, 80))
+            )
+        }
+        val draftPts = workAreaSession.draftVertices.map { LatLng(it.lat, it.lng) }
+        if (draftPts.size >= 3) {
+            draftPolygon = gMap.addPolygon(
+                PolygonOptions()
+                    .addAll(draftPts)
+                    .strokeColor(Color.rgb(255, 202, 40))
+                    .strokeWidth(5f)
+                    .fillColor(Color.argb(55, 255, 202, 40))
+            )
+        } else if (draftPts.size == 2) {
+            draftPolyline = gMap.addPolyline(
+                PolylineOptions().addAll(draftPts).color(Color.rgb(255, 202, 40)).width(5f)
+            )
+        }
+        if (draftPts.isNotEmpty()) {
+            draftStartCircle = gMap.addCircle(
+                CircleOptions().center(draftPts.first()).radius(0.4)
+                    .strokeColor(Color.rgb(255, 202, 40)).fillColor(Color.rgb(255, 202, 40))
+            )
         }
 
         plannedRoutePolyline?.remove()
@@ -917,6 +1007,48 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 marker.title = posSource.displayLabel
                 marker.snippet = "${t.task} · ${t.state}"
             }
+        }
+        renderVisualInitMarker(gMap, t)
+    }
+
+    /** Separate marker for the one-shot visual initial position; never the robot's telemetry pose. */
+    private fun renderVisualInitMarker(gMap: GoogleMap, t: TelemetrySnapshot) {
+        val c = visualInitSession.confirmed
+        if (c == null) {
+            visualInitMarker?.remove()
+            visualInitMarker = null
+            return
+        }
+        val validity = visualInitSession.validity(SystemClock.elapsedRealtime(), t)
+        val stale = validity == InitialPositionValidity.POTENTIALLY_STALE
+        val pos = LatLng(c.latitudeDeg, c.longitudeDeg)
+        val title = if (stale) "Visual initial position (POTENTIALLY STALE)" else "Visual initial position (experimental, user-confirmed)"
+        val snippet = "Camera ground-contact estimate; not a tracked robot pose"
+        val hue = if (stale) BitmapDescriptorFactory.HUE_ORANGE else BitmapDescriptorFactory.HUE_VIOLET
+        val m = visualInitMarker
+        if (m == null) {
+            visualInitMarker = gMap.addMarker(
+                MarkerOptions().position(pos).title(title).snippet(snippet).icon(BitmapDescriptorFactory.defaultMarker(hue))
+            )
+        } else {
+            m.position = pos
+            m.title = title
+            m.snippet = snippet
+            m.setIcon(BitmapDescriptorFactory.defaultMarker(hue))
+        }
+    }
+
+    private fun refreshVisualInitUi(t: TelemetrySnapshot) {
+        if (!::tvVisualInitStatus.isInitialized) return
+        val c = visualInitSession.confirmed
+        tvVisualInitStatus.text = if (c == null) {
+            "Visual init: none (does not affect robot pose or autonomous start)"
+        } else {
+            val v = visualInitSession.validity(SystemClock.elapsedRealtime(), t)
+            String.format(
+                Locale.US, "Visual init: %s — %.6f, %.6f (range %.1f m, GPS ±%.1f m). Not used for autonomous start.",
+                v.label, c.latitudeDeg, c.longitudeDeg, c.result.rangeM ?: 0.0, c.result.gpsAccuracyM ?: 0.0
+            )
         }
     }
 
@@ -1069,6 +1201,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         )
 
         robotMapView.updateTelemetry(t)
+        refreshVisualInitUi(t)
         if (activeSection == Section.MAP && mapControllerState.mode == MapRenderMode.GOOGLE_MAPS) {
             renderGoogleMapOverlays(t)
         }
