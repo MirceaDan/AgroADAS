@@ -40,40 +40,33 @@ class GeoWorkAreaAndMapTest {
     }
 
     @Test
-    fun polygonDrawingScreenToGeoConversionConfirmAndClear() {
+    fun polygonDrawingSelectAreaAndResetLifecycle() {
         val anchor = GeoAnchor(46.7712, 23.6236)
         val session = WorkAreaSession()
 
-        // Screen-to-geo projector mapping 10px = 1m east/north from anchor
-        val projector = ScreenToGeoProjector { sx, sy ->
-            anchor.localToGeo(Point2D(sx / 10.0f, sy / 10.0f))
-        }
-
-        // Disabled drawing mode ignores touch points so pan/zoom aren't disrupted
-        assertFalse(session.addPointFromScreen(0f, 0f, projector))
+        // Disabled drawing mode ignores taps so pan/zoom aren't disrupted
+        assertFalse(session.addVertex(anchor.localToGeo(Point2D(0f, 0f))))
         assertTrue(session.vertices.isEmpty())
 
-        // Enable drawing mode and trace a 10m x 5m rectangle (50 m^2)
-        session.setDrawingMode(true)
-        assertTrue(session.addPointFromScreen(0f, 0f, projector, enforceMinSpacing = false))
-        assertTrue(session.addPointFromScreen(100f, 0f, projector, enforceMinSpacing = true))
-        assertTrue(session.addPointFromScreen(100f, 50f, projector, enforceMinSpacing = true))
-        assertTrue(session.addPointFromScreen(0f, 50f, projector, enforceMinSpacing = true))
+        // Start a fresh selection and tap a 10m x 5m rectangle (50 m^2)
+        session.beginNewSelection()
+        assertTrue(session.addVertex(anchor.localToGeo(Point2D(0f, 0f))))
+        assertTrue(session.addVertex(anchor.localToGeo(Point2D(10f, 0f))))
+        assertTrue(session.addVertex(anchor.localToGeo(Point2D(10f, 5f))))
+        assertTrue(session.addVertex(anchor.localToGeo(Point2D(0f, 5f))))
         assertEquals(4, session.vertices.size)
+        assertEquals(WorkAreaState.VALID, session.state)
 
         val area = session.areaSqMeters()
         assertEquals(50.0, area, 0.5)
-
-        assertTrue(session.canConfirm())
-        assertTrue(session.confirm())
-        assertTrue(session.confirmed)
+        assertTrue(session.validateForStart().valid)
         assertFalse(session.drawingModeEnabled)
 
-        // Clear completely resets both draft and confirmed work-area geometry
-        session.clear()
+        // Activating Select Area again immediately resets previous geometry and area
+        session.beginNewSelection()
         assertTrue(session.vertices.isEmpty())
-        assertTrue(session.confirmedVertices.isEmpty())
-        assertFalse(session.confirmed)
+        assertTrue(session.activeVertices.isEmpty())
+        assertEquals(WorkAreaState.DRAWING_INCOMPLETE, session.state)
         assertEquals(0.0, session.areaSqMeters(), 1e-6)
     }
 
@@ -81,22 +74,17 @@ class GeoWorkAreaAndMapTest {
     fun polygonRemainsStableInGeoCoordinatesAcrossCameraZoomAndPan() {
         val anchor = GeoAnchor(46.7712, 23.6236)
         val session = WorkAreaSession()
-        session.setDrawingMode(true)
+        session.beginNewSelection()
 
-        // Initial camera zoom/pan
-        val projectorBefore = ScreenToGeoProjector { sx, sy ->
-            anchor.localToGeo(Point2D(sx / 10.0f, sy / 10.0f))
-        }
-        session.addPointFromScreen(0f, 0f, projectorBefore, enforceMinSpacing = false)
-        session.addPointFromScreen(80f, 0f, projectorBefore, enforceMinSpacing = false)
-        session.addPointFromScreen(80f, 60f, projectorBefore, enforceMinSpacing = false)
-        session.addPointFromScreen(0f, 60f, projectorBefore, enforceMinSpacing = false)
-        session.confirm()
+        session.addVertex(anchor.localToGeo(Point2D(0f, 0f)))
+        session.addVertex(anchor.localToGeo(Point2D(8f, 0f)))
+        session.addVertex(anchor.localToGeo(Point2D(8f, 6f)))
+        session.addVertex(anchor.localToGeo(Point2D(0f, 6f)))
+        assertTrue(session.validateForStart().valid)
 
         val snapshotBefore = session.vertices.toList()
         val areaBefore = session.areaSqMeters()
 
-        // Changing camera/projection does not mutate stored geo vertices
         val metricPoly = session.toLocalMetricPolygon(anchor)
         assertEquals(4, metricPoly.size)
         assertEquals(snapshotBefore, session.vertices)
@@ -108,13 +96,12 @@ class GeoWorkAreaAndMapTest {
     fun routeVisualizationAndSimulatedMovementMapBackToGeoCoordinates() {
         val anchor = GeoAnchor(46.7712, 23.6236)
         val session = WorkAreaSession()
-        session.setDrawingMode(true)
-        val projector = ScreenToGeoProjector { sx, sy -> anchor.localToGeo(Point2D(sx, sy)) }
-        session.addPointFromScreen(0f, 0f, projector, enforceMinSpacing = false)
-        session.addPointFromScreen(6f, 0f, projector, enforceMinSpacing = false)
-        session.addPointFromScreen(6f, 4f, projector, enforceMinSpacing = false)
-        session.addPointFromScreen(0f, 4f, projector, enforceMinSpacing = false)
-        assertTrue(session.confirm())
+        session.beginNewSelection()
+        session.addVertex(anchor.localToGeo(Point2D(0f, 0f)))
+        session.addVertex(anchor.localToGeo(Point2D(6f, 0f)))
+        session.addVertex(anchor.localToGeo(Point2D(6f, 4f)))
+        session.addVertex(anchor.localToGeo(Point2D(0f, 4f)))
+        assertTrue(session.validateForStart().valid)
 
         val backend = SimulatedRobotBackend()
         backend.startCoverage("MOWING", session.toLocalMetricPolygon(anchor))
@@ -157,7 +144,7 @@ class GeoWorkAreaAndMapTest {
     }
 
     @Test
-    fun polygonValidationRejectsSelfIntersectingAndPersistsValidGeoArea() {
+    fun polygonValidationRejectsSelfIntersectingAndFormatsHectares() {
         val anchor = GeoAnchor(46.7712, 23.6236)
         // Bowtie (self-intersecting) polygon must be rejected
         val bowtie = listOf(
@@ -170,7 +157,7 @@ class GeoWorkAreaAndMapTest {
         assertFalse(invalid.valid)
         assertTrue(invalid.reason.contains("intersect", ignoreCase = true))
 
-        // Valid 120m x 100m field -> 1.20 ha formatting & JSON persistence round-trip
+        // Valid 120m x 100m field -> 1.20 ha formatting
         val field = listOf(
             anchor.localToGeo(Point2D(0f, 0f)),
             anchor.localToGeo(Point2D(120f, 0f)),
@@ -181,13 +168,6 @@ class GeoWorkAreaAndMapTest {
         assertTrue(valid.valid)
         val areaM2 = GeoAreaCalculator.computeAreaSqMeters(field)
         assertTrue(GeoAreaCalculator.formatArea(areaM2).contains("ha"))
-
-        val persisted = PersistedWorkArea(field, anchor, areaM2, 123456L)
-        val json = WorkAreaPersistence.toJson(persisted)
-        val restored = WorkAreaPersistence.fromJson(json)
-        assertTrue(restored != null)
-        assertEquals(4, restored!!.vertices.size)
-        assertEquals(areaM2, restored.areaSqMeters, 1.0)
     }
 
     @Test
@@ -278,15 +258,14 @@ class GeoWorkAreaAndMapTest {
 
         val session = WorkAreaSession()
         val anchor = GeoAnchor(46.7712, 23.6236)
-        val poly = listOf(
-            anchor.localToGeo(Point2D(0f, 0f)),
-            anchor.localToGeo(Point2D(20f, 0f)),
-            anchor.localToGeo(Point2D(20f, 15f)),
-            anchor.localToGeo(Point2D(0f, 15f))
-        )
-        assertTrue(session.restoreConfirmed(poly))
+        session.beginNewSelection()
+        session.addVertex(anchor.localToGeo(Point2D(0f, 0f)))
+        session.addVertex(anchor.localToGeo(Point2D(20f, 0f)))
+        session.addVertex(anchor.localToGeo(Point2D(20f, 15f)))
+        session.addVertex(anchor.localToGeo(Point2D(0f, 15f)))
+        assertEquals(WorkAreaState.VALID, session.state)
         val areaBefore = session.areaSqMeters()
         assertEquals(4, session.vertices.size)
-        assertEquals(areaBefore, session.areaSqMeters(), 1e-6)
+        assertEquals(300.0, areaBefore, 1.0)
     }
 }

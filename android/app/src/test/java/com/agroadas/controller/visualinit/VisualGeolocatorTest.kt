@@ -440,4 +440,52 @@ class VisualGeolocatorTest {
         val r = singleClassGeo.estimate(inputs(detections = dets))
         assertTrue("Single-class tractor (id=0) should produce valid estimate: ${r.reason}", r.confirmable)
     }
+
+    @Test
+    fun sensorTimestampNormalizerHandlesClockDomainsAndJitter() {
+        assertEquals(10_040L, SensorTimestampNormalizer.toElapsedRealtimeMs(10_040_000_000L, nowElapsedMs = 10_000L))
+        assertEquals(10_000L, SensorTimestampNormalizer.toElapsedRealtimeMs(1_700_000_000_000_000_000L, nowElapsedMs = 10_000L))
+        assertEquals(10_000L, SensorTimestampNormalizer.toElapsedRealtimeMs(0L, nowElapsedMs = 10_000L))
+    }
+
+    @Test
+    fun orientationAgeAllowsBoundedHardwareJitterButRejectsLargeNegativeSkew() {
+        val jitterOk = geolocator.estimate(inputs(imageTs = 10_000L, oriTs = 10_050L, loc = PhoneLocationSample(lat0, lon0, 4.0, 9_500L)))
+        assertTrue("Small sensor jitter should be accepted: ${jitterOk.reason}", jitterOk.confirmable)
+        assertEquals(-50L, jitterOk.orientationAgeMs)
+
+        val badNeg = geolocator.estimate(inputs(imageTs = 10_000L, oriTs = 10_472L, loc = PhoneLocationSample(lat0, lon0, 4.0, 9_500L)))
+        assertEquals(VisualInitStatus.ORIENTATION_UNRELIABLE, badNeg.status)
+        assertFalse(badNeg.confirmable)
+    }
+
+    @Test
+    fun confirmationWorksWhilePiIsDisconnectedAndExposesBlockingReasons() {
+        val ok = geolocator.estimate(inputs())
+        assertTrue(ok.confirmable)
+
+        val session = VisualInitSession()
+        assertTrue(session.confirm(ok, nowMs = 2_000L, telemetry = null))
+        assertEquals(InitialPositionValidity.CONFIRMED_INITIAL, session.validity(2_500L, telemetry = null))
+
+        val disconnectedTelemetry = telemetry().copy(connected = false)
+        assertTrue(session.confirm(ok, nowMs = 3_000L, telemetry = disconnectedTelemetry))
+        assertEquals(InitialPositionValidity.CONFIRMED_INITIAL, session.validity(3_500L, disconnectedTelemetry))
+
+        val missingModel = VisualInitConfirmationEvaluator.evaluate(false, "ONNX missing", ok, null, 0L)
+        assertFalse(missingModel.canConfirm)
+        assertTrue(missingModel.blockingReason!!.contains("ONNX missing"))
+
+        val needFrames = VisualInitConfirmationEvaluator.evaluate(true, null, ok, "Need 3 valid frames (have 1)", 0L)
+        assertFalse(needFrames.canConfirm)
+        assertTrue(needFrames.blockingReason!!.contains("Need 3 valid frames"))
+
+        val expired = VisualInitConfirmationEvaluator.evaluate(true, null, ok, null, 5_000L, maxConfirmFreshnessMs = 3_000L)
+        assertFalse(expired.canConfirm)
+        assertTrue(expired.blockingReason!!.contains("expired"))
+
+        val ready = VisualInitConfirmationEvaluator.evaluate(true, null, ok, null, 200L, maxConfirmFreshnessMs = 3_000L)
+        assertTrue(ready.canConfirm)
+        assertNull(ready.blockingReason)
+    }
 }

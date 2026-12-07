@@ -259,21 +259,11 @@
             </LinearLayout>
 
             <FrameLayout
+                android:id="@+id/googleMapContainer"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_marginTop="6dp"
-                android:layout_weight="1">
-
-                <FrameLayout
-                    android:id="@+id/googleMapContainer"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent" />
-
-                <com.agroadas.controller.MapDrawingOverlayView
-                    android:id="@+id/mapDrawingOverlay"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent" />
-            </FrameLayout>
+                android:layout_weight="1" />
 
             <TextView
                 android:id="@+id/tvWorkAreaSummary"
@@ -292,51 +282,27 @@
                 android:orientation="horizontal">
 
                 <Button
-                    android:id="@+id/btnToggleDrawMode"
+                    android:id="@+id/btnSelectArea"
                     android:layout_width="0dp"
                     android:layout_height="38dp"
-                    android:layout_weight="1.3"
+                    android:layout_weight="1.4"
                     android:backgroundTint="#2E5E46"
                     android:text="Select Area"
                     android:textAllCaps="false"
                     android:textColor="#FFFFFF"
-                    android:textSize="11sp" />
-
-                <Button
-                    android:id="@+id/btnConfirmArea"
-                    android:layout_width="0dp"
-                    android:layout_height="38dp"
-                    android:layout_marginStart="4dp"
-                    android:layout_weight="1"
-                    android:backgroundTint="#1E6091"
-                    android:text="Confirm"
-                    android:textAllCaps="false"
-                    android:textColor="#FFFFFF"
-                    android:textSize="11sp" />
-
-                <Button
-                    android:id="@+id/btnClearArea"
-                    android:layout_width="0dp"
-                    android:layout_height="38dp"
-                    android:layout_marginStart="4dp"
-                    android:layout_weight="0.9"
-                    android:backgroundTint="#2A3640"
-                    android:text="Clear"
-                    android:textAllCaps="false"
-                    android:textColor="#ECF2F6"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
 
                 <Button
                     android:id="@+id/btnRecenterMap"
                     android:layout_width="0dp"
                     android:layout_height="38dp"
-                    android:layout_marginStart="4dp"
-                    android:layout_weight="1.1"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1.0"
                     android:backgroundTint="#243442"
                     android:text="Recenter GPS"
                     android:textAllCaps="false"
                     android:textColor="#ECF2F6"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
 
             <Button

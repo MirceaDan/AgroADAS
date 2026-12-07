@@ -2,218 +2,253 @@ package com.agroadas.controller
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
 /**
- * Model, persistence-migration, and layout tests for the simplified single-work-area
- * Satellite-only map UI. Live Google Maps overlay rendering still requires on-device verification.
+ * Regression tests for the simplified single-active-work-area Satellite-only map lifecycle.
+ * Note: Live Google Maps overlay rendering requires on-device visual verification.
  */
 class WorkAreaDraftLifecycleTest {
     private val anchor = GeoAnchor(46.7712, 23.6236)
     private fun p(x: Float, y: Float) = anchor.localToGeo(Point2D(x, y))
 
-    private fun WorkAreaSession.rect(x0: Float, y0: Float, w: Float, h: Float) {
-        addGeoPoint(p(x0, y0)); addGeoPoint(p(x0 + w, y0))
-        addGeoPoint(p(x0 + w, y0 + h)); addGeoPoint(p(x0, y0 + h))
+    private fun WorkAreaSession.addRect(x0: Float, y0: Float, w: Float, h: Float) {
+        addVertex(p(x0, y0))
+        addVertex(p(x0 + w, y0))
+        addVertex(p(x0 + w, y0 + h))
+        addVertex(p(x0, y0 + h))
     }
 
-    private fun drawing() = WorkAreaSession().also { it.setDrawingMode(true) }
+    @Test
+    fun scenario1_openMapWithNoSelectedAreaRejectsStart() {
+        val s = WorkAreaSession()
+        assertEquals(WorkAreaState.NONE, s.state)
+        assertFalse(s.drawingModeEnabled)
+        assertFalse(s.hasValidArea)
+        assertTrue(s.vertices.isEmpty())
+        assertTrue(s.activeVertices.isEmpty())
+        assertEquals(0.0, s.areaSqMeters(), 0.0)
+        assertTrue(s.toLocalMetricPolygon(anchor).isEmpty())
+
+        // Tapping map while not in Select Area mode must not add vertices
+        assertFalse(s.addVertex(p(0f, 0f)))
+        assertTrue(s.vertices.isEmpty())
+
+        val startCheck = s.validateForStart()
+        assertFalse(startCheck.valid)
+        assertTrue(startCheck.reason.contains("No work area", ignoreCase = true))
+
+        // Preflight also rejects empty work area
+        val preflight = PreflightGate.evaluate(
+            telemetry = SimulatedRobotBackend().currentTelemetry(),
+            workAreaMetric = s.toLocalMetricPolygon(anchor),
+            task = "MOWING"
+        )
+        assertFalse(preflight.authorizedToStart)
+        assertFalse(preflight.workAreaValid)
+    }
 
     @Test
-    fun onlySatelliteViewAndNoUndoOrLocalGridInLayout() {
+    fun scenario2_selectAreaAndDrawValidPolygonBecomesSoleActiveAreaAndPassesStart() {
+        val s = WorkAreaSession()
+        s.beginNewSelection()
+        assertTrue(s.drawingModeEnabled)
+        assertEquals(WorkAreaState.DRAWING_INCOMPLETE, s.state)
+
+        s.addRect(0f, 0f, 10f, 10f)
+        assertEquals(WorkAreaState.VALID, s.state)
+        assertTrue(s.hasValidArea)
+        assertEquals(4, s.vertices.size)
+        assertEquals(4, s.activeVertices.size)
+        assertEquals(100.0, s.areaSqMeters(), 1.0)
+
+        val startCheck = s.validateForStart()
+        assertTrue(startCheck.valid)
+        assertFalse("Start should exit drawing mode", s.drawingModeEnabled)
+
+        val metric = s.toLocalMetricPolygon(anchor)
+        assertEquals(4, metric.size)
+        val sim = SimulatedRobotBackend()
+        sim.startCoverage("MOWING", metric)
+        assertTrue(sim.currentTelemetry().plannedRoute.size >= 2)
+    }
+
+    @Test
+    fun scenario3And4_selectAreaAgainWipesPreviousAndNewPolygonIsSolePlannerInput() {
+        val s = WorkAreaSession()
+        s.beginNewSelection()
+        s.addRect(0f, 0f, 10f, 10f)
+        assertEquals(WorkAreaState.VALID, s.state)
+        assertEquals(100.0, s.areaSqMeters(), 1.0)
+
+        // Scenario 3: Activating Select Area again immediately wipes previous polygon and area
+        s.beginNewSelection()
+        assertEquals(WorkAreaState.DRAWING_INCOMPLETE, s.state)
+        assertTrue(s.drawingModeEnabled)
+        assertFalse(s.hasValidArea)
+        assertTrue(s.vertices.isEmpty())
+        assertTrue(s.activeVertices.isEmpty())
+        assertEquals(0.0, s.areaSqMeters(), 0.0)
+        assertTrue(s.toLocalMetricPolygon(anchor).isEmpty())
+
+        // Scenario 4: Draw polygon B in a different location; only B exists and reaches planner
+        s.addRect(500f, 500f, 8f, 5f)
+        assertEquals(WorkAreaState.VALID, s.state)
+        assertEquals(40.0, s.areaSqMeters(), 0.5)
+        assertTrue(s.validateForStart().valid)
+
+        val metricB = s.toLocalMetricPolygon(anchor)
+        assertEquals(4, metricB.size)
+        assertTrue("Planner must receive polygon B only", metricB.all { it.x >= 499f && it.y >= 499f })
+
+        val sim = SimulatedRobotBackend()
+        sim.startCoverage("MOWING", metricB)
+        val route = sim.currentTelemetry().plannedRoute
+        assertTrue(route.size >= 2)
+        assertTrue("Planned route must stay inside polygon B", route.all { it.x >= 498f && it.y >= 498f })
+    }
+
+    @Test
+    fun scenario5_overlappingSelfIntersectingGeometryRejectedAndRecoverableViaSelectArea() {
+        val s = WorkAreaSession()
+        s.beginNewSelection()
+        // Bowtie self-intersecting polygon
+        s.addVertex(p(0f, 0f))
+        s.addVertex(p(10f, 10f))
+        s.addVertex(p(10f, 0f))
+        s.addVertex(p(0f, 10f))
+
+        assertEquals(WorkAreaState.INVALID, s.state)
+        assertFalse(s.hasValidArea)
+        assertTrue(s.activeVertices.isEmpty())
+        assertTrue("Planner must never consume self-intersecting polygon", s.toLocalMetricPolygon(anchor).isEmpty())
+        assertEquals(0.0, s.areaSqMeters(), 0.0)
+
+        val startCheck = s.validateForStart()
+        assertFalse(startCheck.valid)
+        assertTrue(startCheck.reason.contains("intersect", ignoreCase = true))
+
+        // User activates Select Area again and draws a clean valid polygon
+        s.beginNewSelection()
+        assertEquals(WorkAreaState.DRAWING_INCOMPLETE, s.state)
+        assertTrue(s.vertices.isEmpty())
+        s.addRect(20f, 20f, 6f, 6f)
+        assertEquals(WorkAreaState.VALID, s.state)
+        assertTrue(s.validateForStart().valid)
+        assertEquals(36.0, s.areaSqMeters(), 0.5)
+    }
+
+    @Test
+    fun scenario6_incompletePolygonRejectsStartAndNeverFeedsPlanner() {
+        val s = WorkAreaSession()
+        s.beginNewSelection()
+        s.addVertex(p(0f, 0f))
+        s.addVertex(p(10f, 0f))
+
+        assertEquals(WorkAreaState.DRAWING_INCOMPLETE, s.state)
+        assertFalse(s.hasValidArea)
+        assertTrue(s.toLocalMetricPolygon(anchor).isEmpty())
+
+        val startCheck = s.validateForStart()
+        assertFalse(startCheck.valid)
+        assertTrue(startCheck.reason.contains("incomplete", ignoreCase = true))
+    }
+
+    @Test
+    fun scenario7_zeroAreaCollinearAndDuplicateVerticesRejectStartWithClearMessage() {
+        // Collinear zero-area polygon
+        val s1 = WorkAreaSession()
+        s1.beginNewSelection()
+        s1.addVertex(p(0f, 0f))
+        s1.addVertex(p(5f, 0f))
+        s1.addVertex(p(10f, 0f))
+        assertEquals(WorkAreaState.INVALID, s1.state)
+        assertTrue(s1.toLocalMetricPolygon(anchor).isEmpty())
+        val res1 = s1.validateForStart()
+        assertFalse(res1.valid)
+        assertTrue(res1.reason.isNotBlank())
+
+        // Fewer than 3 distinct vertices (duplicate taps)
+        val s2 = WorkAreaSession()
+        s2.beginNewSelection()
+        s2.addVertex(p(0f, 0f))
+        s2.addVertex(p(0f, 0f))
+        s2.addVertex(p(10f, 0f))
+        assertEquals(WorkAreaState.INVALID, s2.state)
+        assertTrue(s2.toLocalMetricPolygon(anchor).isEmpty())
+        val res2 = s2.validateForStart()
+        assertFalse(res2.valid)
+        assertTrue(res2.reason.contains("distinct", ignoreCase = true))
+    }
+
+    @Test
+    fun scenario8_repeatedSelectAreaIsIdempotentWithNoAccumulatedGeometry() {
+        val s = WorkAreaSession()
+        repeat(5) { idx ->
+            s.beginNewSelection()
+            assertEquals(WorkAreaState.DRAWING_INCOMPLETE, s.state)
+            assertTrue(s.vertices.isEmpty())
+            assertEquals(0.0, s.areaSqMeters(), 0.0)
+            s.addRect(idx * 50f, idx * 50f, 4f, 4f)
+            assertEquals(4, s.vertices.size)
+            assertEquals(WorkAreaState.VALID, s.state)
+        }
+        s.beginNewSelection()
+        s.beginNewSelection()
+        assertTrue(s.vertices.isEmpty())
+        assertTrue(s.activeVertices.isEmpty())
+        assertTrue(s.toLocalMetricPolygon(anchor).isEmpty())
+        assertEquals(WorkAreaState.DRAWING_INCOMPLETE, s.state)
+    }
+
+    @Test
+    fun scenario9_legacyPersistedFileDeletedWithoutTouchingUnrelatedFilesAndReopenStartsClean() {
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "agroadas_cleanup_${System.nanoTime()}")
+        tempDir.mkdirs()
+        try {
+            val legacyFile = File(tempDir, "work_area.json")
+            val unrelatedFile = File(tempDir, "other_user_data.txt")
+            legacyFile.writeText("""{"version":2,"vertices":[]}""")
+            unrelatedFile.writeText("keep-me")
+
+            LegacyWorkAreaCleanup.deleteObsoleteWorkAreaFile(legacyFile)
+            assertFalse("Legacy work_area.json must be deleted", legacyFile.exists())
+            assertTrue("Unrelated user files must be preserved", unrelatedFile.exists())
+            assertEquals("keep-me", unrelatedFile.readText())
+
+            // Fresh session starts cleanly with no resurrected geometry
+            val fresh = WorkAreaSession()
+            assertEquals(WorkAreaState.NONE, fresh.state)
+            assertTrue(fresh.vertices.isEmpty())
+            assertFalse(fresh.validateForStart().valid)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun scenario10_satelliteOnlyAndObsoleteControlsRemovedFromLayout() {
         assertEquals(listOf(MapLayerStyle.SATELLITE), MapLayerStyle.values().toList())
         assertFalse(MapRenderMode.values().any { it.name.contains("GRID") || it.name.contains("FALLBACK") })
+
+        val mapState = MapControllerState(apiKeyConfigured = true, playServicesAvailable = true)
+        assertEquals(MapLayerStyle.SATELLITE, mapState.layerStyle)
+        mapState.onGoogleMapReady()
+        mapState.onGoogleMapTilesLoaded()
+        assertEquals(MapLayerStyle.SATELLITE, mapState.layerStyle)
 
         val layoutFile = File("src/main/res/layout/activity_main.xml")
         assertTrue("Expected activity_main.xml at ${layoutFile.absolutePath}", layoutFile.isFile)
         val xml = layoutFile.readText()
+        assertFalse("Confirm button must be removed", xml.contains("btnConfirmArea"))
+        assertFalse("Clear button must be removed", xml.contains("btnClearArea"))
+        assertFalse("Map layer toggle must be removed", xml.contains("btnToggleMapLayer"))
         assertFalse("Undo button must be removed", xml.contains("btnUndoAreaPoint"))
-        assertFalse("Standard/Satellite toggle must be removed", xml.contains("btnToggleMapType"))
+        assertFalse("MapDrawingOverlayView must be removed", xml.contains("MapDrawingOverlayView"))
         assertFalse("Local Grid toggle must be removed", xml.contains("btnToggleMapFallback"))
-        assertFalse("Local Grid view must be removed", xml.contains("robotMapView"))
-        assertTrue("Clear button must remain", xml.contains("btnClearArea"))
-        assertTrue("Recenter GPS button must remain", xml.contains("btnRecenterMap"))
-    }
-
-    @Test
-    fun clearRemovesAllDraftAndConfirmedWorkAreaGeometry() {
-        val s = drawing()
-        s.addGeoPoint(p(0f, 0f)); s.addGeoPoint(p(5f, 0f))
-        s.clear()
-        assertTrue(s.vertices.isEmpty())
-        assertFalse(s.hasDraft)
-        assertEquals(0.0, s.areaSqMeters(), 0.0)
-        assertFalse(s.validate().valid)
-
-        s.rect(0f, 0f, 10f, 10f)
-        assertTrue(s.confirm())
-        assertTrue(s.confirmed)
-        assertEquals(4, s.confirmedVertices.size)
-
-        // Single active work area: Clear removes everything (draft + confirmed)
-        s.clear()
-        assertTrue(s.vertices.isEmpty())
-        assertTrue(s.draftVertices.isEmpty())
-        assertTrue(s.confirmedVertices.isEmpty())
-        assertFalse(s.confirmed)
-        assertFalse(s.canConfirm())
-        assertFalse(s.confirm())
-        assertEquals(0.0, s.areaSqMeters(), 0.0)
-        assertTrue(s.toLocalMetricPolygon(anchor).isEmpty())
-    }
-
-    @Test
-    fun redrawAfterClearContainsOnlyNewPolygonVertices() {
-        val s = drawing()
-        s.rect(0f, 0f, 10f, 10f)
-        assertTrue(s.confirm())
-        s.clear()
-
-        s.setDrawingMode(true)
-        s.rect(500f, 500f, 4f, 3f)
-        assertEquals(4, s.vertices.size)
-        assertEquals(12.0, s.areaSqMeters(), 0.2)
-        assertTrue(s.validate().valid)
-        assertTrue(s.confirm())
-        assertEquals(4, s.confirmedVertices.size)
-        s.confirmedVertices.forEach { v ->
-            val l = anchor.geoToLocal(v)
-            assertTrue("Expected only polygon B vertices, got $l", l.x > 400f && l.y > 400f)
-        }
-        val persisted = WorkAreaPersistence.fromJson(
-            WorkAreaPersistence.toJson(PersistedWorkArea(s.confirmedVertices, anchor, s.areaSqMeters(), 1L))
-        )
-        assertNotNull(persisted)
-        assertEquals(4, persisted!!.vertices.size)
-        assertEquals(12.0, persisted.areaSqMeters, 0.2)
-    }
-
-    @Test
-    fun obsoleteV1PersistedWorkAreaIsMigratedAwayWithoutDeletingOtherFiles() {
-        val tempDir = File(System.getProperty("java.io.tmpdir"), "agroadas_mig_${System.nanoTime()}")
-        tempDir.mkdirs()
-        try {
-            val workAreaFile = File(tempDir, "work_area.json")
-            val unrelatedFile = File(tempDir, "other_user_data.txt")
-            unrelatedFile.writeText("keep-me")
-
-            // Legacy v1 work_area.json from earlier build
-            val v1Json = """
-                {
-                  "version": 1,
-                  "saved_at_ms": 1700000000000,
-                  "area_sq_m": 100.0,
-                  "anchor": {"lat": 46.7712, "lng": 23.6236},
-                  "vertices": [
-                    {"lat": 46.7712, "lng": 23.6236},
-                    {"lat": 46.7712, "lng": 23.6238},
-                    {"lat": 46.7714, "lng": 23.6238},
-                    {"lat": 46.7714, "lng": 23.6236}
-                  ]
-                }
-            """.trimIndent()
-            workAreaFile.writeText(v1Json)
-
-            // Migration rejects v1, deletes only obsolete work_area.json, preserves unrelated files
-            assertNull(WorkAreaPersistence.migrateAndLoadFromFile(workAreaFile))
-            assertFalse("Obsolete v1 work_area.json must be removed", workAreaFile.exists())
-            assertTrue("Unrelated user file must not be touched", unrelatedFile.exists())
-            assertEquals("keep-me", unrelatedFile.readText())
-
-            // Reopening after saving v2 loads the new single confirmed work area
-            val s = drawing()
-            s.rect(10f, 10f, 8f, 6f)
-            assertTrue(s.confirm())
-            WorkAreaPersistence.saveToFile(
-                workAreaFile,
-                PersistedWorkArea(s.confirmedVertices, anchor, s.areaSqMeters(), 2L)
-            )
-            val loaded = WorkAreaPersistence.migrateAndLoadFromFile(workAreaFile)
-            assertNotNull(loaded)
-            assertEquals(4, loaded!!.vertices.size)
-            assertEquals(48.0, loaded.areaSqMeters, 0.5)
-        } finally {
-            tempDir.deleteRecursively()
-        }
-    }
-
-    @Test
-    fun newDrawingSessionDoesNotAppendToAbandonedDraft() {
-        val s = drawing()
-        s.rect(0f, 0f, 10f, 10f); assertTrue(s.confirm())
-        s.setDrawingMode(true)
-        s.addGeoPoint(p(50f, 50f)); s.addGeoPoint(p(60f, 50f))
-        s.setDrawingMode(false)
-        s.setDrawingMode(true) // abandoned draft must not carry over
-        assertTrue(s.draftVertices.isEmpty())
-        s.rect(200f, 200f, 5f, 5f)
-        assertEquals(4, s.draftVertices.size)
-        assertEquals(25.0, s.areaSqMeters(), 0.3)
-        assertTrue(s.confirm())
-        assertEquals(4, s.confirmedVertices.size)
-    }
-
-    @Test
-    fun plannerConsumesOnlySingleConfirmedWorkAreaAndNeverEmptyOrDraft() {
-        val s = drawing()
-        assertTrue(s.toLocalMetricPolygon(anchor).isEmpty())
-        s.rect(0f, 0f, 10f, 10f)
-        assertTrue(s.toLocalMetricPolygon(anchor).isEmpty()) // unconfirmed draft never consumed
-
-        assertTrue(s.confirm())
-        assertEquals(4, s.toLocalMetricPolygon(anchor).size)
-
-        // Starting a new unconfirmed draft does not change planner's confirmed polygon
-        s.setDrawingMode(true)
-        s.rect(300f, 300f, 5f, 5f)
-        val metricBeforeConfirm = s.toLocalMetricPolygon(anchor)
-        assertTrue(metricBeforeConfirm.all { it.x <= 10.5f && it.y <= 10.5f })
-
-        // Confirming replaces the single confirmed work area
-        assertTrue(s.confirm())
-        val metricAfterConfirm = s.toLocalMetricPolygon(anchor)
-        assertTrue(metricAfterConfirm.all { it.x >= 299f && it.y >= 299f })
-
-        // Clearing leaves planner with empty geometry
-        s.clear()
-        assertTrue(s.toLocalMetricPolygon(anchor).isEmpty())
-    }
-
-    @Test
-    fun reconnectOrReopenAfterClearDoesNotRestoreObsoleteGeometry() {
-        val tempDir = File(System.getProperty("java.io.tmpdir"), "agroadas_reopen_${System.nanoTime()}")
-        tempDir.mkdirs()
-        try {
-            val file = File(tempDir, "work_area.json")
-            val s1 = drawing()
-            s1.rect(0f, 0f, 10f, 10f)
-            assertTrue(s1.confirm())
-            WorkAreaPersistence.saveToFile(file, PersistedWorkArea(s1.confirmedVertices, anchor, s1.areaSqMeters(), 1L))
-
-            // Simulate Clear button: clear session + delete file
-            s1.clear()
-            file.delete()
-
-            // Simulate app reopen + TCP reconnect telemetry update
-            val s2 = WorkAreaSession()
-            val reloaded = WorkAreaPersistence.migrateAndLoadFromFile(file)
-            assertNull(reloaded)
-            assertTrue(s2.vertices.isEmpty())
-            assertTrue(s2.toLocalMetricPolygon(anchor).isEmpty())
-            // Preflight blocks autonomous start with empty work area
-            val report = PreflightGate.evaluate(
-                telemetry = SimulatedRobotBackend().currentTelemetry(),
-                workAreaMetric = s2.toLocalMetricPolygon(anchor),
-                task = "MOWING"
-            )
-            assertFalse(report.authorizedToStart)
-            assertFalse(report.workAreaValid)
-        } finally {
-            tempDir.deleteRecursively()
-        }
+        assertTrue("Select Area button must be present", xml.contains("btnSelectArea"))
+        assertTrue("Recenter GPS button must be present", xml.contains("btnRecenterMap"))
     }
 }

@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.graphics.Point
 import android.location.Location
 import android.location.LocationManager
 import android.net.ConnectivityManager
@@ -108,20 +107,16 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private lateinit var tvLocationActionMessage: TextView
     private lateinit var btnEnableLocationSettings: Button
     private lateinit var googleMapContainer: FrameLayout
-    private lateinit var mapDrawingOverlay: MapDrawingOverlayView
     private lateinit var tvWorkAreaSummary: TextView
-    private lateinit var btnToggleDrawMode: Button
-    private lateinit var btnClearArea: Button
-    private lateinit var btnToggleMapLayer: Button
+    private lateinit var btnSelectArea: Button
 
     private lateinit var mapControllerState: MapControllerState
     private val workAreaSession = WorkAreaSession()
     private var geoAnchor: GeoAnchor = GeoAnchor.DEFAULT
     private var googleMap: GoogleMap? = null
-    private var workAreaPolygon: Polygon? = null // confirmed area
-    private var draftPolygon: Polygon? = null
-    private var draftPolyline: Polyline? = null
-    private var draftStartCircle: Circle? = null
+    private var workAreaPolygon: Polygon? = null
+    private var workAreaPolyline: Polyline? = null
+    private val workAreaVertexMarkers = mutableListOf<Circle>()
     private var plannedRoutePolyline: Polyline? = null
     private var transitRoutePolyline: Polyline? = null
     private var trajectoryPolyline: Polyline? = null
@@ -134,7 +129,6 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private var mapFragmentAttached = false
     private var locationUpdatesActive = false
     private lateinit var fusedLocationClient: FusedLocationProviderClient
-    private lateinit var workAreaStorageFile: File
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -213,12 +207,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         setContentView(R.layout.activity_main)
 
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
-        workAreaStorageFile = File(File(filesDir, "agroadas"), "work_area.json")
-        WorkAreaPersistence.migrateAndLoadFromFile(workAreaStorageFile)?.let { saved ->
-            if (workAreaSession.restoreConfirmed(saved.vertices)) {
-                geoAnchor = saved.anchor
-            }
-        }
+        LegacyWorkAreaCleanup.deleteObsoleteWorkAreaFile(File(File(filesDir, "agroadas"), "work_area.json"))
         val playStatus = try {
             GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(this)
         } catch (_: Exception) {
@@ -252,7 +241,6 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         bindViews()
         setupNavigation()
         setupControls()
-        setupMapDrawingOverlay()
         selectSection(Section.HOME)
         refreshMapUi()
         refreshSettingsDiagnostics()
@@ -288,11 +276,8 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         tvLocationActionMessage = findViewById(R.id.tvLocationActionMessage)
         btnEnableLocationSettings = findViewById(R.id.btnEnableLocationSettings)
         googleMapContainer = findViewById(R.id.googleMapContainer)
-        mapDrawingOverlay = findViewById(R.id.mapDrawingOverlay)
         tvWorkAreaSummary = findViewById(R.id.tvWorkAreaSummary)
-        btnToggleDrawMode = findViewById(R.id.btnToggleDrawMode)
-        btnClearArea = findViewById(R.id.btnClearArea)
-        btnToggleMapLayer = findViewById(R.id.btnToggleMapLayer)
+        btnSelectArea = findViewById(R.id.btnSelectArea)
 
         tvRecordingStatus = findViewById(R.id.tvRecordingStatus)
         tvRecordingTimer = findViewById(R.id.tvRecordingTimer)
@@ -340,30 +325,18 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 }
                 client.startFollowMe()
             } else {
-                val hadDraft = workAreaSession.hasDraft
-                val prep = workAreaSession.prepareForStart()
-                if (!prep.valid) {
-                    tvWorkAreaSummary.text = "Invalid Work Area: ${prep.reason}"
+                val check = workAreaSession.validateForStart()
+                if (!check.valid) {
+                    tvWorkAreaSummary.text = "Start Blocked: ${check.reason}"
                     return@setOnClickListener
                 }
-                mapDrawingOverlay.clearStroke()
-                mapDrawingOverlay.drawingEnabled = false
-                if (hadDraft && workAreaSession.confirmedVertices.isNotEmpty()) {
-                    val first = workAreaSession.confirmedVertices.first()
-                    geoAnchor = GeoAnchor(first.lat, first.lng)
-                    try {
-                        WorkAreaPersistence.saveToFile(
-                            workAreaStorageFile,
-                            PersistedWorkArea(
-                                vertices = workAreaSession.confirmedVertices,
-                                anchor = geoAnchor,
-                                areaSqMeters = GeoAreaCalculator.computeAreaSqMeters(workAreaSession.confirmedVertices),
-                                savedAtMs = System.currentTimeMillis()
-                            )
-                        )
-                    } catch (_: Exception) {
-                    }
+                val activeVerts = workAreaSession.activeVertices
+                if (activeVerts.size < 3) {
+                    tvWorkAreaSummary.text = "Start Blocked: No valid work area selected."
+                    return@setOnClickListener
                 }
+                geoAnchor = GeoAnchor(activeVerts.first().lat, activeVerts.first().lng)
+                syncWorkAreaOverlays()
                 refreshMapUi()
                 renderGoogleMapOverlays(telemetry)
 
@@ -379,7 +352,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                         metricPoly, CoveragePlannerConfig.forTask(selected)
                     )
                     if (!covCheck.valid) {
-                        tvWorkAreaSummary.text = "Invalid Work Area: ${covCheck.error}"
+                        tvWorkAreaSummary.text = "Start Blocked: ${covCheck.error}"
                         return@setOnClickListener
                     }
                 }
@@ -397,23 +370,10 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
         btnRecordToggle.setOnClickListener { toggleVideoRecording() }
 
-        btnToggleDrawMode.setOnClickListener {
+        btnSelectArea.setOnClickListener {
             if (mapControllerState.mode == MapRenderMode.GOOGLE_MAPS) {
-                val next = !workAreaSession.drawingModeEnabled
-                workAreaSession.setDrawingMode(next)
-                mapDrawingOverlay.clearStroke()
-                mapDrawingOverlay.drawingEnabled = next
-                refreshMapUi()
-                renderGoogleMapOverlays(client.currentTelemetry())
-            }
-        }
-        btnClearArea.setOnClickListener {
-            handleClearButton()
-        }
-        btnToggleMapLayer.setOnClickListener {
-            if (mapControllerState.mode == MapRenderMode.GOOGLE_MAPS) {
-                val nextLayer = mapControllerState.toggleLayerStyle()
-                applyGoogleMapLayerStyle(nextLayer)
+                workAreaSession.beginNewSelection()
+                clearWorkAreaOverlays()
                 refreshMapUi()
                 renderGoogleMapOverlays(client.currentTelemetry())
             }
@@ -445,79 +405,69 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         }
     }
 
-    private fun applyGoogleMapLayerStyle(style: MapLayerStyle) {
-        googleMap?.mapType = when (style) {
-            MapLayerStyle.SATELLITE -> GoogleMap.MAP_TYPE_HYBRID
-            MapLayerStyle.STANDARD -> GoogleMap.MAP_TYPE_NORMAL
-        }
+    private fun enforceSatelliteMapType() {
+        googleMap?.mapType = GoogleMap.MAP_TYPE_HYBRID
     }
 
-    private fun handleClearButton() {
-        if (workAreaSession.hasDraft || workAreaSession.drawingModeEnabled) {
-            // Cancels only the current draft; never silently deletes an existing saved work area.
-            workAreaSession.clearDraft()
-            mapDrawingOverlay.clearStroke()
-            mapDrawingOverlay.drawingEnabled = false
-            removeDraftOverlays()
-            refreshMapUi()
-            renderGoogleMapOverlays(client.currentTelemetry())
-        } else if (workAreaSession.hasConfirmedArea) {
-            androidx.appcompat.app.AlertDialog.Builder(this)
-                .setTitle("Clear saved work area?")
-                .setMessage("Remove the active saved work area from the map and storage?")
-                .setPositiveButton("Clear") { _, _ -> clearActiveWorkArea() }
-                .setNegativeButton("Cancel", null)
-                .show()
-        }
-    }
-
-    private fun clearActiveWorkArea() {
-        workAreaSession.clearAll()
-        mapDrawingOverlay.clearStroke()
-        mapDrawingOverlay.drawingEnabled = false
-        try {
-            if (workAreaStorageFile.exists()) workAreaStorageFile.delete()
-        } catch (_: Exception) {
-        }
+    private fun clearWorkAreaOverlays() {
         workAreaPolygon?.remove()
         workAreaPolygon = null
-        removeDraftOverlays()
-        refreshMapUi()
-        renderGoogleMapOverlays(client.currentTelemetry())
-    }
-
-    private fun removeDraftOverlays() {
-        draftPolygon?.remove(); draftPolygon = null
-        draftPolyline?.remove(); draftPolyline = null
-        draftStartCircle?.remove(); draftStartCircle = null
-    }
-
-    private fun setupMapDrawingOverlay() {
-        mapDrawingOverlay.listener = object : MapDrawingOverlayView.Listener {
-            override fun onDrawStart(screenX: Float, screenY: Float) {
-                addPointFromOverlay(screenX, screenY, enforceSpacing = false)
-            }
-
-            override fun onDrawMove(screenX: Float, screenY: Float) {
-                addPointFromOverlay(screenX, screenY, enforceSpacing = true)
-            }
-
-            override fun onDrawEnd() {
-                refreshMapUi()
-                renderGoogleMapOverlays(client.currentTelemetry())
-            }
+        workAreaPolyline?.remove()
+        workAreaPolyline = null
+        for (marker in workAreaVertexMarkers) {
+            marker.remove()
         }
+        workAreaVertexMarkers.clear()
     }
 
-    private fun addPointFromOverlay(screenX: Float, screenY: Float, enforceSpacing: Boolean) {
+    private fun syncWorkAreaOverlays() {
+        clearWorkAreaOverlays()
         val gMap = googleMap ?: return
-        val projector = ScreenToGeoProjector { sx, sy ->
-            val latLng = gMap.projection.fromScreenLocation(Point(sx.toInt(), sy.toInt()))
-            GeoPoint(latLng.latitude, latLng.longitude)
+        if (mapControllerState.mode != MapRenderMode.GOOGLE_MAPS) return
+
+        val pts = workAreaSession.vertices.map { LatLng(it.lat, it.lng) }
+        if (pts.isEmpty()) return
+
+        val isValid = workAreaSession.state == WorkAreaState.VALID
+        val isInvalid = workAreaSession.state == WorkAreaState.INVALID
+        val strokeColor = when {
+            isValid -> Color.rgb(76, 175, 80)
+            isInvalid -> Color.rgb(239, 83, 80)
+            else -> Color.rgb(255, 202, 40)
         }
-        if (workAreaSession.addPointFromScreen(screenX, screenY, projector, enforceSpacing)) {
-            refreshMapUi()
-            renderGoogleMapOverlays(client.currentTelemetry())
+        val fillColor = when {
+            isValid -> Color.argb(65, 76, 175, 80)
+            isInvalid -> Color.argb(55, 239, 83, 80)
+            else -> Color.argb(50, 255, 202, 40)
+        }
+
+        if (pts.size >= 3) {
+            workAreaPolygon = gMap.addPolygon(
+                PolygonOptions()
+                    .addAll(pts)
+                    .strokeColor(strokeColor)
+                    .strokeWidth(5f)
+                    .fillColor(fillColor)
+            )
+        } else if (pts.size == 2) {
+            workAreaPolyline = gMap.addPolyline(
+                PolylineOptions()
+                    .addAll(pts)
+                    .color(strokeColor)
+                    .width(5f)
+            )
+        }
+
+        for (pt in pts) {
+            workAreaVertexMarkers.add(
+                gMap.addCircle(
+                    CircleOptions()
+                        .center(pt)
+                        .radius(0.45)
+                        .strokeColor(strokeColor)
+                        .fillColor(strokeColor)
+                )
+            )
         }
     }
 
@@ -546,6 +496,8 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         if (section == Section.MAP) {
             syncLocationStateAndAcquire(requestPermissionIfNeeded = true)
             ensureGoogleMapAttached()
+            enforceSatelliteMapType()
+            syncWorkAreaOverlays()
             refreshMapUi()
             refreshSettingsDiagnostics()
         } else {
@@ -680,13 +632,21 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     override fun onMapReady(map: GoogleMap) {
         googleMap = map
         try {
-            applyGoogleMapLayerStyle(mapControllerState.layerStyle)
+            enforceSatelliteMapType()
             map.uiSettings.isZoomControlsEnabled = true
             map.uiSettings.isCompassEnabled = true
             map.uiSettings.isZoomGesturesEnabled = true
             map.uiSettings.isScrollGesturesEnabled = true
             map.uiSettings.isRotateGesturesEnabled = true
             map.uiSettings.isMyLocationButtonEnabled = false
+            map.setOnMapClickListener { latLng ->
+                if (workAreaSession.drawingModeEnabled) {
+                    if (workAreaSession.addVertex(GeoPoint(latLng.latitude, latLng.longitude))) {
+                        syncWorkAreaOverlays()
+                        refreshMapUi()
+                    }
+                }
+            }
             map.moveCamera(
                 CameraUpdateFactory.newLatLngZoom(
                     LatLng(geoAnchor.originLat, geoAnchor.originLng), 18.5f
@@ -703,6 +663,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 refreshSettingsDiagnostics()
             }
             syncLocationStateAndAcquire(requestPermissionIfNeeded = false)
+            syncWorkAreaOverlays()
             renderGoogleMapOverlays(client.currentTelemetry())
         } catch (e: Exception) {
             Log.e(MAP_DIAG_TAG, "onMapReady failed: ${e.message}", e)
@@ -741,7 +702,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         if (!mapControllerState.hasValidLocationFix) return
         val gp = GeoPoint(loc.latitude, loc.longitude)
         lastUserLocation = gp
-        if (!workAreaSession.confirmed && workAreaSession.vertices.isEmpty()) {
+        if (!workAreaSession.hasValidArea && workAreaSession.vertices.isEmpty()) {
             geoAnchor = GeoAnchor(gp.lat, gp.lng)
         }
         if (recenterIfFirst && !hasCenteredOnUserFix) {
@@ -798,7 +759,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     }
 
     private fun activeMetricWorkArea(): List<Point2D> {
-        if (mapControllerState.mode == MapRenderMode.GOOGLE_MAPS && workAreaSession.confirmedVertices.size >= 3) {
+        if (mapControllerState.mode == MapRenderMode.GOOGLE_MAPS && workAreaSession.hasValidArea) {
             return workAreaSession.toLocalMetricPolygon(geoAnchor)
         }
         return emptyList()
@@ -870,26 +831,23 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
         val showGoogle = mapControllerState.mode == MapRenderMode.GOOGLE_MAPS
         googleMapContainer.visibility = if (showGoogle) View.VISIBLE else View.GONE
-        mapDrawingOverlay.visibility = if (showGoogle) View.VISIBLE else View.GONE
 
-        btnToggleDrawMode.isEnabled = showGoogle
-        btnToggleDrawMode.text = if (workAreaSession.drawingModeEnabled) "Drawing ON" else "Select Area"
-        btnToggleDrawMode.setBackgroundColor(
+        btnSelectArea.isEnabled = showGoogle
+        btnSelectArea.text = if (workAreaSession.drawingModeEnabled) "Select Area (Reset)" else "Select Area"
+        btnSelectArea.setBackgroundColor(
             Color.parseColor(if (workAreaSession.drawingModeEnabled) "#E65100" else "#2E5E46")
         )
-        btnToggleMapLayer.isEnabled = showGoogle
-        btnToggleMapLayer.text = if (mapControllerState.layerStyle == MapLayerStyle.SATELLITE) "Satellite" else "Standard"
-        val validation = workAreaSession.validate()
-        btnClearArea.isEnabled = workAreaSession.hasDraft || workAreaSession.drawingModeEnabled || workAreaSession.hasConfirmedArea
 
         val pts = workAreaSession.vertices.size
-        val status = when {
-            workAreaSession.hasDraft && pts >= 3 && !validation.valid -> validation.reason
-            workAreaSession.hasDraft && pts >= 3 -> "Selected · press Start or Clear"
-            workAreaSession.drawingModeEnabled -> "Drawing..."
-            workAreaSession.confirmed -> "Active work area · press Start"
-            pts >= 3 && !validation.valid -> validation.reason
-            else -> "Tap Select Area to draw"
+        val status = when (workAreaSession.state) {
+            WorkAreaState.NONE -> "Tap Select Area to draw"
+            WorkAreaState.DRAWING_INCOMPLETE -> "Tap Satellite map (${pts}/3+ pts)"
+            WorkAreaState.INVALID -> workAreaSession.validation.reason
+            WorkAreaState.VALID -> if (workAreaSession.drawingModeEnabled) {
+                "Active work area · tap more pts or press Start"
+            } else {
+                "Active work area · press Start"
+            }
         }
         tvWorkAreaSummary.text = String.format(
             Locale.US,
@@ -901,40 +859,6 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private fun renderGoogleMapOverlays(t: TelemetrySnapshot) {
         val gMap = googleMap ?: return
         if (mapControllerState.mode != MapRenderMode.GOOGLE_MAPS) return
-
-        workAreaPolygon?.remove()
-        workAreaPolygon = null
-        removeDraftOverlays()
-        val confirmedPts = workAreaSession.confirmedVertices
-        if (confirmedPts.size >= 3) {
-            workAreaPolygon = gMap.addPolygon(
-                PolygonOptions()
-                    .addAll(confirmedPts.map { LatLng(it.lat, it.lng) })
-                    .strokeColor(Color.rgb(76, 175, 80))
-                    .strokeWidth(5f)
-                    .fillColor(Color.argb(65, 76, 175, 80))
-            )
-        }
-        val draftPts = workAreaSession.draftVertices.map { LatLng(it.lat, it.lng) }
-        if (draftPts.size >= 3) {
-            draftPolygon = gMap.addPolygon(
-                PolygonOptions()
-                    .addAll(draftPts)
-                    .strokeColor(Color.rgb(255, 202, 40))
-                    .strokeWidth(5f)
-                    .fillColor(Color.argb(55, 255, 202, 40))
-            )
-        } else if (draftPts.size == 2) {
-            draftPolyline = gMap.addPolyline(
-                PolylineOptions().addAll(draftPts).color(Color.rgb(255, 202, 40)).width(5f)
-            )
-        }
-        if (draftPts.isNotEmpty()) {
-            draftStartCircle = gMap.addCircle(
-                CircleOptions().center(draftPts.first()).radius(0.4)
-                    .strokeColor(Color.rgb(255, 202, 40)).fillColor(Color.rgb(255, 202, 40))
-            )
-        }
 
         plannedRoutePolyline?.remove()
         transitRoutePolyline?.remove()
@@ -1117,7 +1041,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         tvSettingsDiagnostics.text = buildString {
             appendLine("Backend: ${if (usingTcp) "TCP (${etServerAddress.text})" else "Built-in SIMULATED"}")
             appendLine(mapControllerState.diagnosticsSummary())
-            appendLine("Work Area Storage: ${workAreaStorageFile.absolutePath}")
+            appendLine("Work Area State: ${workAreaSession.state} (${workAreaSession.vertices.size} pts)")
             appendLine(modelInfo)
             append("Note: Robot server uses simulated vehicle/tool dynamics unless physical MCU drivers are attached.")
         }
@@ -1193,7 +1117,9 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         }
         mapControllerState.updateDiagnosticsContext(networkAvailable = isNetworkConnected())
         if (activeSection == Section.MAP || mapControllerState.locationPermission != LocationPermissionState.NOT_REQUESTED) {
+            enforceSatelliteMapType()
             syncLocationStateAndAcquire(requestPermissionIfNeeded = false)
+            syncWorkAreaOverlays()
             refreshMapUi()
             refreshSettingsDiagnostics()
         }

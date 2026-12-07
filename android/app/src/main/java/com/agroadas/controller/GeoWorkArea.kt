@@ -1,7 +1,5 @@
 package com.agroadas.controller
 
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import kotlin.math.PI
@@ -10,7 +8,6 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sin
 
 private const val EARTH_RADIUS_M = 6378137.0
 private const val DEG_TO_RAD = PI / 180.0
@@ -20,6 +17,18 @@ private const val RAD_TO_DEG = 180.0 / PI
 data class GeoPoint(val lat: Double, val lng: Double)
 
 data class PolygonValidationResult(val valid: Boolean, val reason: String = "")
+
+/** Explicit lifecycle state for the single authoritative work area. */
+enum class WorkAreaState {
+    /** No work area selected and not currently drawing. */
+    NONE,
+    /** User is drawing a new work area and has placed fewer than 3 vertices. */
+    DRAWING_INCOMPLETE,
+    /** 3 or more vertices exist, but the polygon fails geometry validation (e.g. self-intersecting or zero area). */
+    INVALID,
+    /** 3 or more vertices exist and pass validation; this is the sole active work area. */
+    VALID
+}
 
 /**
  * Local East-North-Up (ENU) metric tangent plane anchored at a geographic origin.
@@ -48,13 +57,10 @@ data class GeoAnchor(val originLat: Double, val originLng: Double) {
     }
 }
 
-/** Projects touch screen coordinates (pixels) to geographic coordinates. */
-fun interface ScreenToGeoProjector {
-    fun fromScreen(screenX: Float, screenY: Float): GeoPoint?
-}
-
 /** Computes approximate geodesic surface area of a geographic polygon in square meters. */
 object GeoAreaCalculator {
+    private const val DISTINCT_VERTEX_EPS_M = 0.05
+
     fun computeAreaSqMeters(vertices: List<GeoPoint>): Double {
         if (vertices.size < 3) return 0.0
         val meanLat = vertices.map { it.lat }.average()
@@ -93,6 +99,17 @@ object GeoAreaCalculator {
                 return PolygonValidationResult(false, "Polygon contains invalid geographic coordinates.")
             }
         }
+        // Require at least 3 spatially distinct vertices
+        val distinct = mutableListOf<GeoPoint>()
+        for (v in vertices) {
+            if (distinct.none { distanceMeters(it, v) < DISTINCT_VERTEX_EPS_M }) {
+                distinct.add(v)
+            }
+        }
+        if (distinct.size < 3) {
+            return PolygonValidationResult(false, "Select at least 3 distinct boundary points.")
+        }
+
         // Check for self-intersecting non-adjacent edges first (signed shoelace area of a bowtie can cancel to 0)
         val anchor = GeoAnchor(vertices.map { it.lat }.average(), vertices.map { it.lng }.average())
         val pts = vertices.map { anchor.geoToLocal(it) }
@@ -105,16 +122,16 @@ object GeoAreaCalculator {
                 val b1 = pts[j]
                 val b2 = pts[(j + 1) % n]
                 if (segmentsIntersect(a1, a2, b1, b2)) {
-                    return PolygonValidationResult(false, "Polygon edges intersect; please clear and redraw.")
+                    return PolygonValidationResult(false, "Polygon edges intersect; tap Select Area to redraw.")
                 }
             }
         }
 
         val area = computeAreaSqMeters(vertices)
-        if (area < minAreaSqMeters) {
+        if (!area.isFinite() || area < minAreaSqMeters) {
             return PolygonValidationResult(
                 false,
-                String.format(Locale.US, "Selected area is too small or degenerate (%.2f m² < %.1f m²).", area, minAreaSqMeters)
+                String.format(Locale.US, "Selected area is zero or too small (%.2f m² < %.1f m²).", area, minAreaSqMeters)
             )
         }
         return PolygonValidationResult(true, "")
@@ -142,241 +159,148 @@ object GeoAreaCalculator {
     }
 }
 
-data class PersistedWorkArea(
-    val vertices: List<GeoPoint>,
-    val anchor: GeoAnchor,
-    val areaSqMeters: Double,
-    val savedAtMs: Long
-)
-
-/** Persists the single confirmed geographic work area as WGS84 JSON (never screen pixels). */
-object WorkAreaPersistence {
-    /**
-     * Schema version 2: single active Satellite-map work area.
-     * Any version < 2 file from earlier builds is treated as obsolete and safely removed on load.
-     */
-    const val CURRENT_SCHEMA_VERSION = 2
-
-    fun toJson(area: PersistedWorkArea): String {
-        val vertsArr = JSONArray()
-        for (v in area.vertices) {
-            vertsArr.put(JSONObject().put("lat", v.lat).put("lng", v.lng))
-        }
-        return JSONObject()
-            .put("version", CURRENT_SCHEMA_VERSION)
-            .put("saved_at_ms", area.savedAtMs)
-            .put("area_sq_m", area.areaSqMeters)
-            .put("anchor", JSONObject().put("lat", area.anchor.originLat).put("lng", area.anchor.originLng))
-            .put("vertices", vertsArr)
-            .toString(2)
-    }
-
-    fun fromJson(json: String): PersistedWorkArea? {
-        return try {
-            val obj = JSONObject(json)
-            if (obj.optInt("version", 0) != CURRENT_SCHEMA_VERSION) return null
-            val anchorObj = obj.getJSONObject("anchor")
-            val anchor = GeoAnchor(anchorObj.getDouble("lat"), anchorObj.getDouble("lng"))
-            val vertsArr = obj.getJSONArray("vertices")
-            val verts = mutableListOf<GeoPoint>()
-            for (i in 0 until vertsArr.length()) {
-                val p = vertsArr.getJSONObject(i)
-                verts.add(GeoPoint(p.getDouble("lat"), p.getDouble("lng")))
-            }
-            if (!GeoAreaCalculator.validatePolygon(verts).valid) return null
-            PersistedWorkArea(
-                vertices = verts,
-                anchor = anchor,
-                areaSqMeters = GeoAreaCalculator.computeAreaSqMeters(verts),
-                savedAtMs = obj.optLong("saved_at_ms", 0L)
-            )
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    fun saveToFile(file: File, area: PersistedWorkArea) {
-        file.parentFile?.mkdirs()
-        file.writeText(toJson(area))
-    }
-
-    fun loadFromFile(file: File): PersistedWorkArea? {
-        if (!file.isFile) return null
-        return fromJson(file.readText())
-    }
-
-    /**
-     * Loads the persisted work area if it matches [CURRENT_SCHEMA_VERSION] and is valid.
-     * Safely deletes only [file] if it contains an obsolete (v1) or invalid work area,
-     * leaving all other user files untouched.
-     */
-    fun migrateAndLoadFromFile(file: File): PersistedWorkArea? {
-        if (!file.isFile) return null
-        val loaded = try {
-            fromJson(file.readText())
-        } catch (_: Exception) {
-            null
-        }
-        if (loaded == null) {
-            try {
+/**
+ * Deletes any legacy persisted `work_area.json` left by older builds so a stale polygon
+ * can never silently become the active work area, without touching unrelated files.
+ */
+object LegacyWorkAreaCleanup {
+    fun deleteObsoleteWorkAreaFile(file: File) {
+        try {
+            if (file.isFile && file.name == "work_area.json") {
                 file.delete()
-            } catch (_: Exception) {
             }
+        } catch (_: Exception) {
         }
-        return loaded
     }
 }
 
 /**
- * Manages the authoritative geographic work-area polygon lifecycle independently of MapView state.
- * Vertices are WGS84 [GeoPoint]s, so zooming, panning, or switching Satellite/Standard never
- * distorts or resurrects geometry.
+ * Single authoritative source of truth for the active geographic work area.
  *
- * Simplified workflow: Select Area (draw draft) -> Start (validates & activates) or Clear (cancels draft).
- * [_draft] and [_confirmed] are strictly separate:
- *  - [clearDraft] cancels only the in-progress draft without touching a saved active work area.
- *  - [clearAll] explicitly removes both draft and active/confirmed work area.
- *  - [prepareForStart] validates and promotes a valid draft directly on Start (no separate Confirm step).
- *  - [toLocalMetricPolygon] exposes ONLY the active/confirmed work area to the coverage planner.
+ * Lifecycle (no Confirm, Save, or Clear buttons):
+ *  - Starts in [WorkAreaState.NONE] with empty vertices.
+ *  - [beginNewSelection] is idempotent: it unconditionally clears all previous vertices,
+ *    area calculation, and validation state, and enters drawing mode ([WorkAreaState.DRAWING_INCOMPLETE]).
+ *  - [addVertex] adds a WGS84 vertex while drawing mode is active and immediately recalculates
+ *    validation and [state]. As soon as 3+ valid vertices exist, [state] becomes [WorkAreaState.VALID]
+ *    and that polygon is the sole active work area.
+ *  - [validateForStart] validates the single active polygon against geometry rules before Start;
+ *    when valid, exits drawing mode so accidental taps no longer mutate the running work area.
+ *  - [toLocalMetricPolygon] exposes ONLY a validated [WorkAreaState.VALID] polygon to the planner
+ *    (returns empty list in [WorkAreaState.NONE], [WorkAreaState.DRAWING_INCOMPLETE], or [WorkAreaState.INVALID]).
  */
-class WorkAreaSession(
-    private val minSampleSpacingM: Double = 0.45
-) {
+class WorkAreaSession {
     var drawingModeEnabled: Boolean = false
         private set
 
-    private val _draft = mutableListOf<GeoPoint>()
-    private val _confirmed = mutableListOf<GeoPoint>()
+    private val _vertices = mutableListOf<GeoPoint>()
 
-    /** In-progress, unstarted drawing only. */
-    val draftVertices: List<GeoPoint> get() = _draft.toList()
+    /** All vertices currently being drawn or forming the active polygon (authoritative). */
+    val vertices: List<GeoPoint> get() = _vertices.toList()
 
-    /** The active/persisted work area only (empty if none). */
-    val confirmedVertices: List<GeoPoint> get() = _confirmed.toList()
+    /** Explicit validation result for the current vertex list. */
+    var validation: PolygonValidationResult = PolygonValidationResult(false, "Tap Select Area to draw a work area.")
+        private set
 
-    val hasDraft: Boolean get() = _draft.isNotEmpty()
-    val hasConfirmedArea: Boolean get() = _confirmed.isNotEmpty()
+    /** Explicit lifecycle state derived solely from [drawingModeEnabled], [_vertices], and [validation]. */
+    var state: WorkAreaState = WorkAreaState.NONE
+        private set
 
-    /** True when an active work area exists and no draft is pending. */
-    val confirmed: Boolean get() = _confirmed.isNotEmpty() && _draft.isEmpty()
+    /** True only when the current polygon is complete and passes all geometry validation rules. */
+    val hasValidArea: Boolean get() = state == WorkAreaState.VALID
 
-    /** Geometry currently shown / validated / measured: the draft if present, else the active area. */
-    val vertices: List<GeoPoint>
-        get() = if (_draft.isNotEmpty()) _draft.toList() else _confirmed.toList()
+    /**
+     * Authoritative vertices of the sole active valid work area, or empty if no valid work area exists.
+     */
+    val activeVertices: List<GeoPoint>
+        get() = if (state == WorkAreaState.VALID) _vertices.toList() else emptyList()
 
-    /** Enabling drawing always starts a fresh draft; an abandoned draft is never appended to. */
-    fun setDrawingMode(enabled: Boolean) {
-        if (enabled && !drawingModeEnabled) {
-            _draft.clear()
-        }
-        drawingModeEnabled = enabled
+    /**
+     * Idempotent reset + start of a fresh work-area selection.
+     * Unconditionally removes all previous vertices, area, and validation state.
+     */
+    fun beginNewSelection() {
+        _vertices.clear()
+        drawingModeEnabled = true
+        recomputeState()
     }
 
-    fun addPointFromScreen(
-        screenX: Float,
-        screenY: Float,
-        projector: ScreenToGeoProjector,
-        enforceMinSpacing: Boolean = false
-    ): Boolean {
+    /**
+     * Adds a WGS84 vertex to the active selection when [drawingModeEnabled] is true.
+     * Returns true if the vertex was recorded.
+     */
+    fun addVertex(geo: GeoPoint): Boolean {
         if (!drawingModeEnabled) return false
-        val geo = projector.fromScreen(screenX, screenY) ?: return false
-        return addGeoPoint(geo, enforceMinSpacing)
-    }
-
-    fun addGeoPoint(geo: GeoPoint, enforceMinSpacing: Boolean = false): Boolean {
-        if (!drawingModeEnabled) return false
-        if (enforceMinSpacing && _draft.isNotEmpty()) {
-            val dist = GeoAreaCalculator.distanceMeters(_draft.last(), geo)
-            if (dist < minSampleSpacingM) return false
+        if (!geo.lat.isFinite() || !geo.lng.isFinite() || geo.lat !in -90.0..90.0 || geo.lng !in -180.0..180.0) {
+            return false
         }
-        _draft.add(geo)
+        _vertices.add(geo)
+        recomputeState()
         return true
     }
 
     /**
-     * Cancels only the current draft and exits drawing mode.
-     * Never deletes an existing confirmed/persisted work area.
+     * Authoritative validation gate for Start.
+     * Rejects empty, incomplete, self-intersecting, or degenerate polygons with a clear reason.
+     * When valid, exits drawing mode so further map taps do not accidentally edit the active area.
      */
-    fun clearDraft() {
-        _draft.clear()
-        drawingModeEnabled = false
-    }
-
-    /** Explicitly clears both draft and confirmed/active work-area geometry and exits drawing mode. */
-    fun clearAll() {
-        _draft.clear()
-        _confirmed.clear()
-        drawingModeEnabled = false
-    }
-
-    /** Alias for [clearAll] kept for backwards compatibility in tests. */
-    fun clear() = clearAll()
-
-    fun validate(): PolygonValidationResult = GeoAreaCalculator.validatePolygon(vertices)
-
-    fun canConfirm(): Boolean = _draft.isNotEmpty() && GeoAreaCalculator.validatePolygon(_draft).valid
-
-    /** True when pressing Start has a valid draft (preferred) or a valid existing active work area. */
-    fun canStart(): Boolean = if (_draft.isNotEmpty()) {
-        GeoAreaCalculator.validatePolygon(_draft).valid
-    } else {
-        _confirmed.isNotEmpty() && GeoAreaCalculator.validatePolygon(_confirmed).valid
-    }
-
-    /** Promotes the validated draft to the single active work area and discards the draft. */
-    fun confirm(): Boolean {
-        if (!canConfirm()) return false
-        _confirmed.clear()
-        _confirmed.addAll(_draft)
-        _draft.clear()
-        drawingModeEnabled = false
-        return true
-    }
-
-    /**
-     * Authoritative entry point for Start: if a draft exists, validates and activates it (never
-     * silently falling back to an older area if the draft is invalid). If no draft exists, validates
-     * the existing active work area.
-     */
-    fun prepareForStart(): PolygonValidationResult {
-        if (_draft.isNotEmpty()) {
-            val check = GeoAreaCalculator.validatePolygon(_draft)
-            if (!check.valid) return check
-            _confirmed.clear()
-            _confirmed.addAll(_draft)
-            _draft.clear()
-            drawingModeEnabled = false
-            return PolygonValidationResult(true, "")
+    fun validateForStart(): PolygonValidationResult {
+        recomputeState()
+        return when (state) {
+            WorkAreaState.NONE ->
+                PolygonValidationResult(false, "No work area selected. Tap Select Area and tap at least 3 points on the map.")
+            WorkAreaState.DRAWING_INCOMPLETE ->
+                PolygonValidationResult(false, "Work area is incomplete (${_vertices.size}/3 points). Tap at least 3 distinct points.")
+            WorkAreaState.INVALID ->
+                PolygonValidationResult(false, validation.reason)
+            WorkAreaState.VALID -> {
+                drawingModeEnabled = false
+                PolygonValidationResult(true, "")
+            }
         }
-        if (_confirmed.isEmpty()) {
-            return PolygonValidationResult(false, "Select a work area before starting.")
-        }
-        val check = GeoAreaCalculator.validatePolygon(_confirmed)
-        if (!check.valid) return check
-        drawingModeEnabled = false
-        return PolygonValidationResult(true, "")
     }
 
-    fun restoreConfirmed(persistedVertices: List<GeoPoint>): Boolean {
-        if (!GeoAreaCalculator.validatePolygon(persistedVertices).valid) return false
-        _draft.clear()
-        _confirmed.clear()
-        _confirmed.addAll(persistedVertices)
-        drawingModeEnabled = false
-        return true
-    }
-
-    fun areaSqMeters(): Double = GeoAreaCalculator.computeAreaSqMeters(vertices)
+    /** Area in square meters for the current polygon (0.0 when fewer than 3 vertices or invalid). */
+    fun areaSqMeters(): Double =
+        if (state == WorkAreaState.VALID) GeoAreaCalculator.computeAreaSqMeters(_vertices) else 0.0
 
     fun formattedArea(): String = GeoAreaCalculator.formatArea(areaSqMeters())
 
-    /** Coverage-planner input: active/confirmed geometry only, never an unvalidated or abandoned draft. */
+    /**
+     * Coverage-planner input: returns metric vertices ONLY when [state] is [WorkAreaState.VALID].
+     * Never exposes an empty, incomplete, or invalid/self-intersecting polygon.
+     */
     fun toLocalMetricPolygon(anchor: GeoAnchor): List<Point2D> =
-        _confirmed.map { anchor.geoToLocal(it) }
+        if (state == WorkAreaState.VALID) _vertices.map { anchor.geoToLocal(it) } else emptyList()
 
     fun localRouteToGeo(route: List<Point2D>, anchor: GeoAnchor): List<GeoPoint> =
         route.map { anchor.localToGeo(it) }
 
     fun localPoseToGeo(x: Float, y: Float, anchor: GeoAnchor): GeoPoint =
         anchor.localToGeo(Point2D(x, y))
+
+    private fun recomputeState() {
+        when {
+            _vertices.isEmpty() -> {
+                validation = PolygonValidationResult(
+                    false,
+                    if (drawingModeEnabled) "Tap the Satellite map to place at least 3 boundary points."
+                    else "No work area selected."
+                )
+                state = if (drawingModeEnabled) WorkAreaState.DRAWING_INCOMPLETE else WorkAreaState.NONE
+            }
+            _vertices.size < 3 -> {
+                validation = PolygonValidationResult(
+                    false,
+                    "Select at least 3 boundary points (${_vertices.size}/3)."
+                )
+                state = WorkAreaState.DRAWING_INCOMPLETE
+            }
+            else -> {
+                val check = GeoAreaCalculator.validatePolygon(_vertices)
+                validation = check
+                state = if (check.valid) WorkAreaState.VALID else WorkAreaState.INVALID
+            }
+        }
+    }
 }

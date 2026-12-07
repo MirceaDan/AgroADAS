@@ -8,8 +8,7 @@ enum class MapRenderMode {
 }
 
 enum class MapLayerStyle {
-    SATELLITE,
-    STANDARD
+    SATELLITE
 }
 
 enum class LocationPermissionState {
@@ -72,21 +71,7 @@ class MapControllerState(
     }
         private set
 
-    var layerStyle: MapLayerStyle = MapLayerStyle.SATELLITE
-        private set
-
-    fun setLayerStyle(style: MapLayerStyle) {
-        layerStyle = style
-    }
-
-    fun toggleLayerStyle(): MapLayerStyle {
-        layerStyle = if (layerStyle == MapLayerStyle.SATELLITE) {
-            MapLayerStyle.STANDARD
-        } else {
-            MapLayerStyle.SATELLITE
-        }
-        return layerStyle
-    }
+    val layerStyle: MapLayerStyle = MapLayerStyle.SATELLITE
 
     var locationPermission: LocationPermissionState = LocationPermissionState.NOT_REQUESTED
         private set
@@ -279,7 +264,7 @@ class MapControllerState(
                 acc <= MAX_ACCEPTABLE_GPS_ACCURACY_M ->
                     String.format(Locale.US, "Phone GPS: ±%.1fm (Good)", acc)
                 else ->
-                    String.format(Locale.US, "Phone GPS: ±%.1fm (Low accuracy — move outdoors before confirming)", acc)
+                    String.format(Locale.US, "Phone GPS: ±%.1fm (Low accuracy — move outdoors before starting)", acc)
             }
         }
     }
