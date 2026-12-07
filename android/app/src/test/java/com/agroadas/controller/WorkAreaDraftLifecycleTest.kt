@@ -251,4 +251,40 @@ class WorkAreaDraftLifecycleTest {
         assertTrue("Select Area button must be present", xml.contains("btnSelectArea"))
         assertTrue("Recenter GPS button must be present", xml.contains("btnRecenterMap"))
     }
+
+    @Test
+    fun finishSelectionAndClosingTapExitDrawingModeReliably() {
+        val s = WorkAreaSession()
+        // Exiting selection while incomplete clears partial vertices and returns to NONE
+        s.beginNewSelection()
+        s.addVertex(p(0f, 0f))
+        s.addVertex(p(10f, 0f))
+        assertFalse(s.isClosingTap(0f, 0f, 0f, 0f, 80f))
+        assertFalse(s.finishSelection())
+        assertFalse(s.drawingModeEnabled)
+        assertEquals(WorkAreaState.NONE, s.state)
+        assertTrue(s.vertices.isEmpty())
+
+        // Drawing 3+ valid vertices allows closing tap near vertex 0 to auto-exit selection mode
+        s.beginNewSelection()
+        s.addRect(0f, 0f, 10f, 10f)
+        assertEquals(WorkAreaState.VALID, s.state)
+        assertTrue(s.drawingModeEnabled)
+        assertFalse(s.isClosingTap(200f, 200f, 10f, 10f, 80f))
+        assertTrue(s.isClosingTap(20f, 25f, 10f, 10f, 80f))
+        assertTrue(s.finishSelection())
+        assertFalse(s.drawingModeEnabled)
+        assertEquals(WorkAreaState.VALID, s.state)
+        assertEquals(4, s.activeVertices.size)
+
+        // Further taps while selection mode is inactive are ignored (map panning works normally)
+        assertFalse(s.addVertex(p(50f, 50f)))
+        assertEquals(4, s.activeVertices.size)
+
+        // Activating Select Area again replaces previous polygon cleanly
+        s.beginNewSelection()
+        assertTrue(s.drawingModeEnabled)
+        assertTrue(s.vertices.isEmpty())
+        assertEquals(WorkAreaState.DRAWING_INCOMPLETE, s.state)
+    }
 }

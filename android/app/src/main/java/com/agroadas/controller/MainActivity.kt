@@ -336,6 +336,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                     return@setOnClickListener
                 }
                 geoAnchor = GeoAnchor(activeVerts.first().lat, activeVerts.first().lng)
+                syncMapGestureMode()
                 syncWorkAreaOverlays()
                 refreshMapUi()
                 renderGoogleMapOverlays(telemetry)
@@ -372,8 +373,14 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
         btnSelectArea.setOnClickListener {
             if (mapControllerState.mode == MapRenderMode.GOOGLE_MAPS) {
-                workAreaSession.beginNewSelection()
-                clearWorkAreaOverlays()
+                if (workAreaSession.drawingModeEnabled) {
+                    workAreaSession.finishSelection()
+                } else {
+                    workAreaSession.beginNewSelection()
+                    clearWorkAreaOverlays()
+                }
+                syncMapGestureMode()
+                syncWorkAreaOverlays()
                 refreshMapUi()
                 renderGoogleMapOverlays(client.currentTelemetry())
             }
@@ -407,6 +414,15 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
     private fun enforceSatelliteMapType() {
         googleMap?.mapType = GoogleMap.MAP_TYPE_HYBRID
+    }
+
+    private fun syncMapGestureMode() {
+        val gMap = googleMap ?: return
+        val selecting = workAreaSession.drawingModeEnabled
+        gMap.uiSettings.isScrollGesturesEnabled = !selecting
+        gMap.uiSettings.isRotateGesturesEnabled = !selecting
+        gMap.uiSettings.isTiltGesturesEnabled = !selecting
+        gMap.uiSettings.isZoomGesturesEnabled = true
     }
 
     private fun clearWorkAreaOverlays() {
@@ -497,6 +513,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             syncLocationStateAndAcquire(requestPermissionIfNeeded = true)
             ensureGoogleMapAttached()
             enforceSatelliteMapType()
+            syncMapGestureMode()
             syncWorkAreaOverlays()
             refreshMapUi()
             refreshSettingsDiagnostics()
@@ -635,16 +652,32 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             enforceSatelliteMapType()
             map.uiSettings.isZoomControlsEnabled = true
             map.uiSettings.isCompassEnabled = true
-            map.uiSettings.isZoomGesturesEnabled = true
-            map.uiSettings.isScrollGesturesEnabled = true
-            map.uiSettings.isRotateGesturesEnabled = true
             map.uiSettings.isMyLocationButtonEnabled = false
+            syncMapGestureMode()
             map.setOnMapClickListener { latLng ->
-                if (workAreaSession.drawingModeEnabled) {
-                    if (workAreaSession.addVertex(GeoPoint(latLng.latitude, latLng.longitude))) {
+                if (!workAreaSession.drawingModeEnabled) return@setOnMapClickListener
+                val first = workAreaSession.vertices.firstOrNull()
+                if (first != null && workAreaSession.vertices.size >= 3 && workAreaSession.hasValidArea) {
+                    val proj = map.projection
+                    val firstPt = proj.toScreenLocation(LatLng(first.lat, first.lng))
+                    val tapPt = proj.toScreenLocation(latLng)
+                    val thresholdPx = 36f * resources.displayMetrics.density
+                    if (workAreaSession.isClosingTap(
+                            tapPt.x.toFloat(), tapPt.y.toFloat(),
+                            firstPt.x.toFloat(), firstPt.y.toFloat(),
+                            thresholdPx
+                        )
+                    ) {
+                        workAreaSession.finishSelection()
+                        syncMapGestureMode()
                         syncWorkAreaOverlays()
                         refreshMapUi()
+                        return@setOnMapClickListener
                     }
+                }
+                if (workAreaSession.addVertex(GeoPoint(latLng.latitude, latLng.longitude))) {
+                    syncWorkAreaOverlays()
+                    refreshMapUi()
                 }
             }
             map.moveCamera(
@@ -833,7 +866,11 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         googleMapContainer.visibility = if (showGoogle) View.VISIBLE else View.GONE
 
         btnSelectArea.isEnabled = showGoogle
-        btnSelectArea.text = if (workAreaSession.drawingModeEnabled) "Select Area (Reset)" else "Select Area"
+        btnSelectArea.text = when {
+            workAreaSession.drawingModeEnabled && workAreaSession.hasValidArea -> "Done Selecting"
+            workAreaSession.drawingModeEnabled -> "Cancel Select"
+            else -> "Select Area"
+        }
         btnSelectArea.setBackgroundColor(
             Color.parseColor(if (workAreaSession.drawingModeEnabled) "#E65100" else "#2E5E46")
         )
@@ -841,10 +878,10 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         val pts = workAreaSession.vertices.size
         val status = when (workAreaSession.state) {
             WorkAreaState.NONE -> "Tap Select Area to draw"
-            WorkAreaState.DRAWING_INCOMPLETE -> "Tap Satellite map (${pts}/3+ pts)"
+            WorkAreaState.DRAWING_INCOMPLETE -> "Tap map points (${pts}/3+ pts)"
             WorkAreaState.INVALID -> workAreaSession.validation.reason
             WorkAreaState.VALID -> if (workAreaSession.drawingModeEnabled) {
-                "Active work area · tap more pts or press Start"
+                "Tap 1st point or Done Selecting to finish"
             } else {
                 "Active work area · press Start"
             }
@@ -1118,6 +1155,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         mapControllerState.updateDiagnosticsContext(networkAvailable = isNetworkConnected())
         if (activeSection == Section.MAP || mapControllerState.locationPermission != LocationPermissionState.NOT_REQUESTED) {
             enforceSatelliteMapType()
+            syncMapGestureMode()
             syncLocationStateAndAcquire(requestPermissionIfNeeded = false)
             syncWorkAreaOverlays()
             refreshMapUi()

@@ -240,6 +240,36 @@ class WorkAreaSession {
     }
 
     /**
+     * Exits selection mode cleanly:
+     * - If the current polygon is [WorkAreaState.VALID], keeps it as the sole active work area.
+     * - Otherwise (incomplete or invalid), clears the partial vertices and returns to [WorkAreaState.NONE].
+     */
+    fun finishSelection(): Boolean {
+        if (!drawingModeEnabled) return hasValidArea
+        drawingModeEnabled = false
+        if (state != WorkAreaState.VALID) {
+            _vertices.clear()
+        }
+        recomputeState()
+        return hasValidArea
+    }
+
+    /**
+     * Checks whether a tap in screen pixel coordinates is close enough to the first vertex
+     * to close and auto-complete a valid polygon (requires >= 3 vertices and [WorkAreaState.VALID]).
+     */
+    fun isClosingTap(
+        tapX: Float,
+        tapY: Float,
+        firstVertexX: Float,
+        firstVertexY: Float,
+        thresholdPx: Float
+    ): Boolean {
+        if (!drawingModeEnabled || state != WorkAreaState.VALID || _vertices.size < 3) return false
+        return hypot((tapX - firstVertexX).toDouble(), (tapY - firstVertexY).toDouble()) <= thresholdPx
+    }
+
+    /**
      * Authoritative validation gate for Start.
      * Rejects empty, incomplete, self-intersecting, or degenerate polygons with a clear reason.
      * When valid, exits drawing mode so further map taps do not accidentally edit the active area.
