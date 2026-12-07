@@ -2,12 +2,16 @@ package com.agroadas.controller
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-/** Model-level tests only; Google Maps overlay removal needs the manual procedure in docs. */
+/**
+ * Model, persistence-migration, and layout tests for the simplified single-work-area
+ * Satellite-only map UI. Live Google Maps overlay rendering still requires on-device verification.
+ */
 class WorkAreaDraftLifecycleTest {
     private val anchor = GeoAnchor(46.7712, 23.6236)
     private fun p(x: Float, y: Float) = anchor.localToGeo(Point2D(x, y))
@@ -20,63 +24,56 @@ class WorkAreaDraftLifecycleTest {
     private fun drawing() = WorkAreaSession().also { it.setDrawingMode(true) }
 
     @Test
-    fun undoOneVertexSeveralAndUntilEmpty() {
-        val s = drawing()
-        assertFalse(s.canUndo)
-        assertFalse(s.undo())
-        s.addGeoPoint(p(0f, 0f))
-        assertTrue(s.undo()); assertTrue(s.vertices.isEmpty()); assertFalse(s.canUndo)
-        s.rect(0f, 0f, 10f, 5f)
-        assertEquals(50.0, s.areaSqMeters(), 0.5)
-        s.undo()
-        assertEquals(3, s.vertices.size)
-        assertTrue(s.undo()); assertTrue(s.undo())
-        assertEquals(1, s.vertices.size)
-        assertEquals(0.0, s.areaSqMeters(), 1e-9)
-        assertFalse(s.canConfirm())
-        assertTrue(s.undo())
-        assertFalse(s.undo())
+    fun onlySatelliteViewAndNoUndoOrLocalGridInLayout() {
+        assertEquals(listOf(MapLayerStyle.SATELLITE), MapLayerStyle.values().toList())
+        assertFalse(MapRenderMode.values().any { it.name.contains("GRID") || it.name.contains("FALLBACK") })
+
+        val layoutFile = File("src/main/res/layout/activity_main.xml")
+        assertTrue("Expected activity_main.xml at ${layoutFile.absolutePath}", layoutFile.isFile)
+        val xml = layoutFile.readText()
+        assertFalse("Undo button must be removed", xml.contains("btnUndoAreaPoint"))
+        assertFalse("Standard/Satellite toggle must be removed", xml.contains("btnToggleMapType"))
+        assertFalse("Local Grid toggle must be removed", xml.contains("btnToggleMapFallback"))
+        assertFalse("Local Grid view must be removed", xml.contains("robotMapView"))
+        assertTrue("Clear button must remain", xml.contains("btnClearArea"))
+        assertTrue("Recenter GPS button must remain", xml.contains("btnRecenterMap"))
     }
 
     @Test
-    fun undoRevertsWholeFreehandStrokeNotOneSample() {
-        val s = drawing()
-        s.beginStroke(); s.addGeoPoint(p(0f, 0f))
-        s.beginStroke()
-        for (i in 0..100) s.addGeoPoint(p(i * 0.5f, i * 0.1f))
-        assertEquals(102, s.vertices.size)
-        assertTrue(s.undo())
-        assertEquals(1, s.vertices.size)
-        assertTrue(s.undo())
-        assertTrue(s.vertices.isEmpty())
-    }
-
-    @Test
-    fun clearAfterPartialAndAfterCompleteUnconfirmedPolygon() {
+    fun clearRemovesAllDraftAndConfirmedWorkAreaGeometry() {
         val s = drawing()
         s.addGeoPoint(p(0f, 0f)); s.addGeoPoint(p(5f, 0f))
         s.clear()
-        assertTrue(s.vertices.isEmpty()); assertFalse(s.hasDraft)
+        assertTrue(s.vertices.isEmpty())
+        assertFalse(s.hasDraft)
         assertEquals(0.0, s.areaSqMeters(), 0.0)
-        assertFalse(s.validate().valid); assertFalse(s.canUndo)
+        assertFalse(s.validate().valid)
 
         s.rect(0f, 0f, 10f, 10f)
-        assertTrue(s.canConfirm())
+        assertTrue(s.confirm())
+        assertTrue(s.confirmed)
+        assertEquals(4, s.confirmedVertices.size)
+
+        // Single active work area: Clear removes everything (draft + confirmed)
         s.clear()
-        assertFalse(s.canConfirm()); assertFalse(s.confirm())
-        assertEquals(0.0, s.areaSqMeters(), 0.0)
+        assertTrue(s.vertices.isEmpty())
+        assertTrue(s.draftVertices.isEmpty())
         assertTrue(s.confirmedVertices.isEmpty())
+        assertFalse(s.confirmed)
+        assertFalse(s.canConfirm())
+        assertFalse(s.confirm())
+        assertEquals(0.0, s.areaSqMeters(), 0.0)
         assertTrue(s.toLocalMetricPolygon(anchor).isEmpty())
-        assertFalse(s.undo())
-        assertTrue(s.drawingModeEnabled) // ready to draw again immediately
     }
 
     @Test
-    fun polygonAThenBSequenceUsesOnlyBVertices() {
+    fun redrawAfterClearContainsOnlyNewPolygonVertices() {
         val s = drawing()
         s.rect(0f, 0f, 10f, 10f)
-        repeat(3) { s.undo() }
+        assertTrue(s.confirm())
         s.clear()
+
+        s.setDrawingMode(true)
         s.rect(500f, 500f, 4f, 3f)
         assertEquals(4, s.vertices.size)
         assertEquals(12.0, s.areaSqMeters(), 0.2)
@@ -85,39 +82,67 @@ class WorkAreaDraftLifecycleTest {
         assertEquals(4, s.confirmedVertices.size)
         s.confirmedVertices.forEach { v ->
             val l = anchor.geoToLocal(v)
-            assertTrue(l.x > 400f && l.y > 400f)
+            assertTrue("Expected only polygon B vertices, got $l", l.x > 400f && l.y > 400f)
         }
         val persisted = WorkAreaPersistence.fromJson(
             WorkAreaPersistence.toJson(PersistedWorkArea(s.confirmedVertices, anchor, s.areaSqMeters(), 1L))
-        )!!
-        assertEquals(4, persisted.vertices.size)
+        )
+        assertNotNull(persisted)
+        assertEquals(4, persisted!!.vertices.size)
         assertEquals(12.0, persisted.areaSqMeters, 0.2)
     }
 
     @Test
-    fun clearingDraftNeverTouchesConfirmedAreaOrPersistence() {
-        val s = drawing()
-        s.rect(0f, 0f, 10f, 10f); assertTrue(s.confirm())
-        val file = File.createTempFile("workarea", ".json")
-        WorkAreaPersistence.saveToFile(file, PersistedWorkArea(s.confirmedVertices, anchor, s.areaSqMeters(), 1L))
+    fun obsoleteV1PersistedWorkAreaIsMigratedAwayWithoutDeletingOtherFiles() {
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "agroadas_mig_${System.nanoTime()}")
+        tempDir.mkdirs()
+        try {
+            val workAreaFile = File(tempDir, "work_area.json")
+            val unrelatedFile = File(tempDir, "other_user_data.txt")
+            unrelatedFile.writeText("keep-me")
 
-        s.setDrawingMode(true)
-        assertTrue(s.vertices.isEmpty().not()) // confirmed still shown until a draft exists
-        s.addGeoPoint(p(100f, 100f)); s.addGeoPoint(p(110f, 100f))
-        assertEquals(2, s.draftVertices.size)
-        assertEquals(4, s.confirmedVertices.size)
-        assertFalse(s.confirmed)
-        s.undo(); s.clear()
+            // Legacy v1 work_area.json from earlier build
+            val v1Json = """
+                {
+                  "version": 1,
+                  "saved_at_ms": 1700000000000,
+                  "area_sq_m": 100.0,
+                  "anchor": {"lat": 46.7712, "lng": 23.6236},
+                  "vertices": [
+                    {"lat": 46.7712, "lng": 23.6236},
+                    {"lat": 46.7712, "lng": 23.6238},
+                    {"lat": 46.7714, "lng": 23.6238},
+                    {"lat": 46.7714, "lng": 23.6236}
+                  ]
+                }
+            """.trimIndent()
+            workAreaFile.writeText(v1Json)
 
-        assertTrue(s.confirmed)
-        assertEquals(4, s.confirmedVertices.size)
-        assertEquals(100.0, s.areaSqMeters(), 0.5)
-        assertEquals(4, WorkAreaPersistence.loadFromFile(file)!!.vertices.size)
-        file.delete()
+            // Migration rejects v1, deletes only obsolete work_area.json, preserves unrelated files
+            assertNull(WorkAreaPersistence.migrateAndLoadFromFile(workAreaFile))
+            assertFalse("Obsolete v1 work_area.json must be removed", workAreaFile.exists())
+            assertTrue("Unrelated user file must not be touched", unrelatedFile.exists())
+            assertEquals("keep-me", unrelatedFile.readText())
+
+            // Reopening after saving v2 loads the new single confirmed work area
+            val s = drawing()
+            s.rect(10f, 10f, 8f, 6f)
+            assertTrue(s.confirm())
+            WorkAreaPersistence.saveToFile(
+                workAreaFile,
+                PersistedWorkArea(s.confirmedVertices, anchor, s.areaSqMeters(), 2L)
+            )
+            val loaded = WorkAreaPersistence.migrateAndLoadFromFile(workAreaFile)
+            assertNotNull(loaded)
+            assertEquals(4, loaded!!.vertices.size)
+            assertEquals(48.0, loaded.areaSqMeters, 0.5)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     @Test
-    fun newDrawingSessionDoesNotAppendToAbandonedDraftOrConfirmedArea() {
+    fun newDrawingSessionDoesNotAppendToAbandonedDraft() {
         val s = drawing()
         s.rect(0f, 0f, 10f, 10f); assertTrue(s.confirm())
         s.setDrawingMode(true)
@@ -133,32 +158,62 @@ class WorkAreaDraftLifecycleTest {
     }
 
     @Test
-    fun coveragePlannerInputIsConfirmedOnly() {
+    fun plannerConsumesOnlySingleConfirmedWorkAreaAndNeverEmptyOrDraft() {
         val s = drawing()
+        assertTrue(s.toLocalMetricPolygon(anchor).isEmpty())
         s.rect(0f, 0f, 10f, 10f)
-        assertTrue(s.toLocalMetricPolygon(anchor).isEmpty()) // unconfirmed draft not consumed
-        s.confirm()
+        assertTrue(s.toLocalMetricPolygon(anchor).isEmpty()) // unconfirmed draft never consumed
+
+        assertTrue(s.confirm())
         assertEquals(4, s.toLocalMetricPolygon(anchor).size)
+
+        // Starting a new unconfirmed draft does not change planner's confirmed polygon
         s.setDrawingMode(true)
         s.rect(300f, 300f, 5f, 5f)
-        val metric = s.toLocalMetricPolygon(anchor)
-        assertTrue(metric.all { it.x <= 10.5f && it.y <= 10.5f }) // still polygon A, never the draft
+        val metricBeforeConfirm = s.toLocalMetricPolygon(anchor)
+        assertTrue(metricBeforeConfirm.all { it.x <= 10.5f && it.y <= 10.5f })
+
+        // Confirming replaces the single confirmed work area
+        assertTrue(s.confirm())
+        val metricAfterConfirm = s.toLocalMetricPolygon(anchor)
+        assertTrue(metricAfterConfirm.all { it.x >= 299f && it.y >= 299f })
+
+        // Clearing leaves planner with empty geometry
         s.clear()
-        assertEquals(4, s.toLocalMetricPolygon(anchor).size)
-        s.clearConfirmed()
         assertTrue(s.toLocalMetricPolygon(anchor).isEmpty())
-        assertNull(null)
     }
 
     @Test
-    fun restoreConfirmedDiscardsDraftAndSwitchingMapStyleKeepsModel() {
-        val s = drawing()
-        s.addGeoPoint(p(1f, 1f))
-        assertTrue(s.restoreConfirmed(listOf(p(0f, 0f), p(10f, 0f), p(10f, 10f), p(0f, 10f))))
-        assertFalse(s.hasDraft); assertTrue(s.confirmed)
-        val state = MapControllerState(apiKeyConfigured = true, playServicesAvailable = true)
-        val before = s.confirmedVertices
-        state.toggleLayerStyle(); state.toggleLayerStyle()
-        assertEquals(before, s.confirmedVertices)
+    fun reconnectOrReopenAfterClearDoesNotRestoreObsoleteGeometry() {
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "agroadas_reopen_${System.nanoTime()}")
+        tempDir.mkdirs()
+        try {
+            val file = File(tempDir, "work_area.json")
+            val s1 = drawing()
+            s1.rect(0f, 0f, 10f, 10f)
+            assertTrue(s1.confirm())
+            WorkAreaPersistence.saveToFile(file, PersistedWorkArea(s1.confirmedVertices, anchor, s1.areaSqMeters(), 1L))
+
+            // Simulate Clear button: clear session + delete file
+            s1.clear()
+            file.delete()
+
+            // Simulate app reopen + TCP reconnect telemetry update
+            val s2 = WorkAreaSession()
+            val reloaded = WorkAreaPersistence.migrateAndLoadFromFile(file)
+            assertNull(reloaded)
+            assertTrue(s2.vertices.isEmpty())
+            assertTrue(s2.toLocalMetricPolygon(anchor).isEmpty())
+            // Preflight blocks autonomous start with empty work area
+            val report = PreflightGate.evaluate(
+                telemetry = SimulatedRobotBackend().currentTelemetry(),
+                workAreaMetric = s2.toLocalMetricPolygon(anchor),
+                task = "MOWING"
+            )
+            assertFalse(report.authorizedToStart)
+            assertFalse(report.workAreaValid)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

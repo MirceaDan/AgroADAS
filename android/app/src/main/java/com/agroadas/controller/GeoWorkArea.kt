@@ -105,7 +105,7 @@ object GeoAreaCalculator {
                 val b1 = pts[j]
                 val b2 = pts[(j + 1) % n]
                 if (segmentsIntersect(a1, a2, b1, b2)) {
-                    return PolygonValidationResult(false, "Polygon edges intersect; please clear or undo and redraw.")
+                    return PolygonValidationResult(false, "Polygon edges intersect; please clear and redraw.")
                 }
             }
         }
@@ -149,15 +149,21 @@ data class PersistedWorkArea(
     val savedAtMs: Long
 )
 
-/** Persists confirmed geographic work areas as WGS84 JSON (never screen pixels). */
+/** Persists the single confirmed geographic work area as WGS84 JSON (never screen pixels). */
 object WorkAreaPersistence {
+    /**
+     * Schema version 2: single active Satellite-map work area.
+     * Any version < 2 file from earlier builds is treated as obsolete and safely removed on load.
+     */
+    const val CURRENT_SCHEMA_VERSION = 2
+
     fun toJson(area: PersistedWorkArea): String {
         val vertsArr = JSONArray()
         for (v in area.vertices) {
             vertsArr.put(JSONObject().put("lat", v.lat).put("lng", v.lng))
         }
         return JSONObject()
-            .put("version", 1)
+            .put("version", CURRENT_SCHEMA_VERSION)
             .put("saved_at_ms", area.savedAtMs)
             .put("area_sq_m", area.areaSqMeters)
             .put("anchor", JSONObject().put("lat", area.anchor.originLat).put("lng", area.anchor.originLng))
@@ -168,6 +174,7 @@ object WorkAreaPersistence {
     fun fromJson(json: String): PersistedWorkArea? {
         return try {
             val obj = JSONObject(json)
+            if (obj.optInt("version", 0) != CURRENT_SCHEMA_VERSION) return null
             val anchorObj = obj.getJSONObject("anchor")
             val anchor = GeoAnchor(anchorObj.getDouble("lat"), anchorObj.getDouble("lng"))
             val vertsArr = obj.getJSONArray("vertices")
@@ -197,18 +204,35 @@ object WorkAreaPersistence {
         if (!file.isFile) return null
         return fromJson(file.readText())
     }
+
+    /**
+     * Loads the persisted work area if it matches [CURRENT_SCHEMA_VERSION] and is valid.
+     * Safely deletes only [file] if it contains an obsolete (v1) or invalid work area,
+     * leaving all other user files untouched.
+     */
+    fun migrateAndLoadFromFile(file: File): PersistedWorkArea? {
+        if (!file.isFile) return null
+        val loaded = try {
+            fromJson(file.readText())
+        } catch (_: Exception) {
+            null
+        }
+        if (loaded == null) {
+            try {
+                file.delete()
+            } catch (_: Exception) {
+            }
+        }
+        return loaded
+    }
 }
 
 /**
- * Manages the geographic work-area polygon lifecycle independently of MapView/screen state.
+ * Manages the single active geographic work-area polygon lifecycle independently of MapView state.
  * Vertices are WGS84 [GeoPoint]s, so zooming or panning never distorts the work area.
  *
- * Two strictly separate collections exist (single source of truth for each):
- *  - the **draft**: the in-progress, unconfirmed drawing (Undo / Clear operate only here);
- *  - the **confirmed** work area: the only geometry the coverage planner and persistence see.
- *
- * Undo semantics: one drawing operation = one stroke (a tap adds one vertex, a finger drag adds
- * a run of vertices). [undo] removes the whole last stroke; [undoLastPoint] removes one vertex.
+ * Workflow: draw draft → inspect → Confirm, or Clear and redraw from scratch.
+ * Only the explicitly confirmed polygon is exposed to the coverage planner ([toLocalMetricPolygon]).
  */
 class WorkAreaSession(
     private val minSampleSpacingM: Double = 0.45
@@ -217,14 +241,12 @@ class WorkAreaSession(
         private set
 
     private val _draft = mutableListOf<GeoPoint>()
-    private val strokeStarts = mutableListOf<Int>()
-    private var strokePending = false
     private val _confirmed = mutableListOf<GeoPoint>()
 
     /** In-progress, unconfirmed drawing only. */
     val draftVertices: List<GeoPoint> get() = _draft.toList()
 
-    /** The persisted/confirmed polygon only (empty if none). */
+    /** The single confirmed polygon only (empty if none). */
     val confirmedVertices: List<GeoPoint> get() = _confirmed.toList()
 
     val hasDraft: Boolean get() = _draft.isNotEmpty()
@@ -237,17 +259,12 @@ class WorkAreaSession(
     val vertices: List<GeoPoint>
         get() = if (_draft.isNotEmpty()) _draft.toList() else _confirmed.toList()
 
-    val canUndo: Boolean get() = _draft.isNotEmpty()
-
     /** Enabling drawing always starts a fresh draft; an abandoned draft is never appended to. */
     fun setDrawingMode(enabled: Boolean) {
-        if (enabled && !drawingModeEnabled) discardDraft()
+        if (enabled && !drawingModeEnabled) {
+            _draft.clear()
+        }
         drawingModeEnabled = enabled
-    }
-
-    /** Marks the start of a new stroke (finger down) so [undo] can revert it as one operation. */
-    fun beginStroke() {
-        if (drawingModeEnabled) strokePending = true
     }
 
     fun addPointFromScreen(
@@ -267,48 +284,13 @@ class WorkAreaSession(
             val dist = GeoAreaCalculator.distanceMeters(_draft.last(), geo)
             if (dist < minSampleSpacingM) return false
         }
-        if (strokePending) {
-            strokeStarts.add(_draft.size)
-            strokePending = false
-        }
         _draft.add(geo)
         return true
     }
 
-    fun replaceVertex(index: Int, newPoint: GeoPoint): Boolean {
-        if (index !in _draft.indices) return false
-        _draft[index] = newPoint
-        return true
-    }
-
-    /** Removes the last single draft vertex. */
-    fun undoLastPoint(): Boolean {
-        if (_draft.isEmpty()) return false
-        _draft.removeAt(_draft.lastIndex)
-        strokeStarts.removeAll { it >= _draft.size }
-        return true
-    }
-
-    /** Reverts the most recent drawing operation (last stroke, or last vertex if no strokes recorded). */
-    fun undo(): Boolean {
-        if (_draft.isEmpty()) return false
-        if (strokeStarts.isEmpty()) return undoLastPoint()
-        val start = strokeStarts.removeAt(strokeStarts.lastIndex)
-        while (_draft.size > start) _draft.removeAt(_draft.lastIndex)
-        return true
-    }
-
-    private fun discardDraft() {
+    /** Completely clears the active work area (both draft and confirmed geometry). */
+    fun clear() {
         _draft.clear()
-        strokeStarts.clear()
-        strokePending = false
-    }
-
-    /** Clears the unconfirmed draft and its undo history. The confirmed work area is untouched. */
-    fun clear() = discardDraft()
-
-    /** Explicitly removes the confirmed work area (caller must confirm with the user and delete persisted data). */
-    fun clearConfirmed() {
         _confirmed.clear()
     }
 
@@ -316,19 +298,19 @@ class WorkAreaSession(
 
     fun canConfirm(): Boolean = _draft.isNotEmpty() && GeoAreaCalculator.validatePolygon(_draft).valid
 
-    /** Promotes the validated draft to the confirmed work area and discards the draft. */
+    /** Promotes the validated draft to the single confirmed work area and discards the draft. */
     fun confirm(): Boolean {
         if (!canConfirm()) return false
         _confirmed.clear()
         _confirmed.addAll(_draft)
-        discardDraft()
+        _draft.clear()
         drawingModeEnabled = false
         return true
     }
 
     fun restoreConfirmed(persistedVertices: List<GeoPoint>): Boolean {
         if (!GeoAreaCalculator.validatePolygon(persistedVertices).valid) return false
-        discardDraft()
+        _draft.clear()
         _confirmed.clear()
         _confirmed.addAll(persistedVertices)
         drawingModeEnabled = false

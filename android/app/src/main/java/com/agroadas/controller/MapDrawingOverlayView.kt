@@ -37,6 +37,11 @@ class MapDrawingOverlayView @JvmOverloads constructor(
             invalidate()
         }
 
+    fun clearStroke() {
+        strokePoints.clear()
+        invalidate()
+    }
+
     var listener: Listener? = null
 
     private val strokePoints = mutableListOf<Pair<Float, Float>>()

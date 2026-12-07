@@ -26,20 +26,21 @@ class GeoWorkAreaAndMapTest {
     }
 
     @Test
-    fun missingApiKeyOrLoadErrorFallsBackToLocalGridGracefully() {
+    fun missingApiKeyOrLoadErrorReportsSatelliteMapUnavailableWithoutLocalGrid() {
         val noKey = MapControllerState(apiKeyConfigured = false, playServicesAvailable = true)
-        assertEquals(MapRenderMode.OFFLINE_GRID_FALLBACK, noKey.mode)
+        assertEquals(MapRenderMode.UNAVAILABLE, noKey.mode)
+        assertEquals(MapLayerStyle.SATELLITE, noKey.layerStyle)
         assertTrue(noKey.statusBanner.contains("API key", ignoreCase = true))
 
         val runtimeErr = MapControllerState(apiKeyConfigured = true, playServicesAvailable = true)
         runtimeErr.onGoogleMapLoadError("Network tiles unavailable")
-        assertEquals(MapRenderMode.OFFLINE_GRID_FALLBACK, runtimeErr.mode)
+        assertEquals(MapRenderMode.UNAVAILABLE, runtimeErr.mode)
         assertFalse(runtimeErr.mapInitialized)
         assertTrue(runtimeErr.statusBanner.contains("Network tiles unavailable"))
     }
 
     @Test
-    fun polygonDrawingScreenToGeoConversionEditingAndAreaCalculation() {
+    fun polygonDrawingScreenToGeoConversionConfirmAndClear() {
         val anchor = GeoAnchor(46.7712, 23.6236)
         val session = WorkAreaSession()
 
@@ -63,20 +64,15 @@ class GeoWorkAreaAndMapTest {
         val area = session.areaSqMeters()
         assertEquals(50.0, area, 0.5)
 
-        // Undo & re-add editing
-        assertTrue(session.undoLastPoint())
-        assertEquals(3, session.vertices.size)
-        assertTrue(session.addPointFromScreen(0f, 50f, projector, enforceMinSpacing = false))
         assertTrue(session.canConfirm())
         assertTrue(session.confirm())
         assertTrue(session.confirmed)
         assertFalse(session.drawingModeEnabled)
 
-        // clear() only discards drafts; explicit clearConfirmed() removes the saved area
+        // Clear completely resets both draft and confirmed work-area geometry
         session.clear()
-        assertTrue(session.confirmed)
-        session.clearConfirmed()
         assertTrue(session.vertices.isEmpty())
+        assertTrue(session.confirmedVertices.isEmpty())
         assertFalse(session.confirmed)
         assertEquals(0.0, session.areaSqMeters(), 1e-6)
     }
@@ -141,15 +137,14 @@ class GeoWorkAreaAndMapTest {
     }
 
     @Test
-    fun mapDiagnosticsLayerToggleAndGpsAccuracyWork() {
+    fun mapDiagnosticsSatelliteOnlyAndGpsAccuracyWork() {
         val noKey = MapControllerState(apiKeyConfigured = false, playServicesAvailable = true)
-        assertEquals(MapRenderMode.OFFLINE_GRID_FALLBACK, noKey.mode)
+        assertEquals(MapRenderMode.UNAVAILABLE, noKey.mode)
         assertTrue(noKey.diagnosticsSummary().contains("Maps SDK for Android"))
 
         val withKey = MapControllerState(apiKeyConfigured = true, playServicesAvailable = true)
+        assertEquals(listOf(MapLayerStyle.SATELLITE), MapLayerStyle.values().toList())
         assertEquals(MapLayerStyle.SATELLITE, withKey.layerStyle)
-        assertEquals(MapLayerStyle.STANDARD, withKey.toggleLayerStyle())
-        assertEquals(MapLayerStyle.SATELLITE, withKey.toggleLayerStyle())
 
         withKey.onLocationPermissionResult(true)
         withKey.onGpsFixUpdated(5.2f)
@@ -272,16 +267,15 @@ class GeoWorkAreaAndMapTest {
         offlineState.onGoogleMapTileLoadTimeout(networkAvailable = false)
         assertTrue(offlineState.statusBanner.contains("OFFLINE", ignoreCase = true))
 
-        // When tiles actually load, banner clears timeout and switching layers works
+        // When tiles actually load, banner clears timeout and stays in Satellite view
         state.onGoogleMapTilesLoaded()
         assertTrue(state.mapTilesLoaded)
         assertFalse(state.tileLoadTimedOut)
         assertTrue(diag.contains("[Maps API / Tiles]"))
         assertTrue(diag.contains("[Phone GPS / Location]"))
-        assertEquals(MapLayerStyle.STANDARD, state.toggleLayerStyle())
-        assertTrue(state.statusBanner.contains("STANDARD"))
+        assertEquals(MapLayerStyle.SATELLITE, state.layerStyle)
+        assertTrue(state.statusBanner.contains("Satellite", ignoreCase = true))
 
-        // Switching map type preserves confirmed work area and area calculation
         val session = WorkAreaSession()
         val anchor = GeoAnchor(46.7712, 23.6236)
         val poly = listOf(
@@ -292,7 +286,6 @@ class GeoWorkAreaAndMapTest {
         )
         assertTrue(session.restoreConfirmed(poly))
         val areaBefore = session.areaSqMeters()
-        assertEquals(MapLayerStyle.SATELLITE, state.toggleLayerStyle())
         assertEquals(4, session.vertices.size)
         assertEquals(areaBefore, session.areaSqMeters(), 1e-6)
     }

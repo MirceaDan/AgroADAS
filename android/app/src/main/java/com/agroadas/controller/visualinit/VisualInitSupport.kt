@@ -72,6 +72,50 @@ object YoloDecoder {
 }
 
 /**
+ * Pure coordinate mapper between CameraX's native sensor buffer (bufW x bufH) and the upright
+ * display image obtained by rotating the native buffer clockwise by [rotationDeg] (0, 90, 180, 270).
+ *
+ * Running the YOLO detector on the upright image prevents portrait-mode sideways-tractor misses,
+ * while mapping detected boxes back to native-buffer coordinates preserves [VisualGeolocator]'s
+ * exact camera-intrinsics geometry without modification.
+ */
+object UprightFrameMapper {
+    fun normalizeRotation(rotationDeg: Int): Int = ((rotationDeg % 360) + 360) % 360
+
+    fun uprightDimensions(bufW: Int, bufH: Int, rotationDeg: Int): Pair<Int, Int> =
+        if (normalizeRotation(rotationDeg) % 180 == 0) Pair(bufW, bufH) else Pair(bufH, bufW)
+
+    /** Maps a point (u, v) in native buffer pixels to upright image pixels (x, y). */
+    fun nativeToUprightPoint(u: Double, v: Double, bufW: Int, bufH: Int, rotationDeg: Int): Pair<Double, Double> =
+        when (normalizeRotation(rotationDeg)) {
+            90 -> Pair(bufH - v, u)
+            180 -> Pair(bufW - u, bufH - v)
+            270 -> Pair(v, bufW - u)
+            else -> Pair(u, v)
+        }
+
+    /** Inverse of [nativeToUprightPoint]: maps upright pixel (x, y) back to native buffer (u, v). */
+    fun uprightToNativePoint(x: Double, y: Double, bufW: Int, bufH: Int, rotationDeg: Int): Pair<Double, Double> =
+        when (normalizeRotation(rotationDeg)) {
+            90 -> Pair(y, bufH - x)
+            180 -> Pair(bufW - x, bufH - y)
+            270 -> Pair(bufW - y, x)
+            else -> Pair(x, y)
+        }
+
+    /** Maps an axis-aligned box in upright pixels back to an axis-aligned box in native buffer pixels. */
+    fun uprightToNativeBox(box: PixelBox, bufW: Int, bufH: Int, rotationDeg: Int): PixelBox {
+        val c1 = uprightToNativePoint(box.left, box.top, bufW, bufH, rotationDeg)
+        val c2 = uprightToNativePoint(box.right, box.bottom, bufW, bufH, rotationDeg)
+        val l = min(c1.first, c2.first).coerceIn(0.0, bufW.toDouble())
+        val r = max(c1.first, c2.first).coerceIn(0.0, bufW.toDouble())
+        val t = min(c1.second, c2.second).coerceIn(0.0, bufH.toDouble())
+        val b = max(c1.second, c2.second).coerceIn(0.0, bufH.toDouble())
+        return PixelBox(l, t, r, b)
+    }
+}
+
+/**
  * Optional temporal consistency check over consecutive single-frame estimates. It only gates
  * confirmation; it never produces a metric depth by itself (each frame has its own metric range
  * from the ground-plane model).

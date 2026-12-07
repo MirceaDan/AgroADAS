@@ -51,7 +51,6 @@ import com.google.android.gms.maps.model.BitmapDescriptorFactory
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.Marker
 import com.google.android.gms.maps.model.MarkerOptions
-import androidx.appcompat.app.AlertDialog
 import com.google.android.gms.maps.model.Circle
 import com.google.android.gms.maps.model.CircleOptions
 import com.google.android.gms.maps.model.Polygon
@@ -110,12 +109,10 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private lateinit var btnEnableLocationSettings: Button
     private lateinit var googleMapContainer: FrameLayout
     private lateinit var mapDrawingOverlay: MapDrawingOverlayView
-    private lateinit var robotMapView: RobotMapView
     private lateinit var tvWorkAreaSummary: TextView
     private lateinit var btnToggleDrawMode: Button
     private lateinit var btnConfirmArea: Button
-    private lateinit var btnToggleMapType: Button
-    private lateinit var btnToggleMapFallback: Button
+    private lateinit var btnClearArea: Button
 
     private lateinit var mapControllerState: MapControllerState
     private val workAreaSession = WorkAreaSession()
@@ -217,7 +214,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
         workAreaStorageFile = File(File(filesDir, "agroadas"), "work_area.json")
-        WorkAreaPersistence.loadFromFile(workAreaStorageFile)?.let { saved ->
+        WorkAreaPersistence.migrateAndLoadFromFile(workAreaStorageFile)?.let { saved ->
             if (workAreaSession.restoreConfirmed(saved.vertices)) {
                 geoAnchor = saved.anchor
             }
@@ -292,12 +289,10 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         btnEnableLocationSettings = findViewById(R.id.btnEnableLocationSettings)
         googleMapContainer = findViewById(R.id.googleMapContainer)
         mapDrawingOverlay = findViewById(R.id.mapDrawingOverlay)
-        robotMapView = findViewById(R.id.robotMapView)
         tvWorkAreaSummary = findViewById(R.id.tvWorkAreaSummary)
         btnToggleDrawMode = findViewById(R.id.btnToggleDrawMode)
         btnConfirmArea = findViewById(R.id.btnConfirmArea)
-        btnToggleMapType = findViewById(R.id.btnToggleMapType)
-        btnToggleMapFallback = findViewById(R.id.btnToggleMapFallback)
+        btnClearArea = findViewById(R.id.btnClearArea)
 
         tvRecordingStatus = findViewById(R.id.tvRecordingStatus)
         tvRecordingTimer = findViewById(R.id.tvRecordingTimer)
@@ -409,40 +404,8 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 tvWorkAreaSummary.text = "Invalid Work Area: ${validation.reason}"
             }
         }
-        findViewById<Button>(R.id.btnUndoAreaPoint).setOnClickListener {
-            if (mapControllerState.mode == MapRenderMode.GOOGLE_MAPS) {
-                workAreaSession.undo()
-                refreshMapUi()
-                renderGoogleMapOverlays(client.currentTelemetry())
-            }
-        }
-        findViewById<Button>(R.id.btnClearArea).setOnClickListener {
-            if (workAreaSession.hasDraft || !workAreaSession.hasConfirmedArea) {
-                // Draft only: the confirmed/persisted work area is never touched here.
-                workAreaSession.clear()
-                mapDrawingOverlay.drawingEnabled = workAreaSession.drawingModeEnabled
-                removeDraftOverlays()
-                refreshMapUi()
-                renderGoogleMapOverlays(client.currentTelemetry())
-            } else {
-                AlertDialog.Builder(this)
-                    .setTitle("Delete saved work area?")
-                    .setMessage("This removes the confirmed work area from the map and from storage.")
-                    .setNegativeButton("Keep", null)
-                    .setPositiveButton("Delete") { _, _ -> deleteConfirmedWorkArea() }
-                    .show()
-            }
-        }
-        btnToggleMapType.setOnClickListener {
-            val style = mapControllerState.toggleLayerStyle()
-            googleMap?.mapType = if (style == MapLayerStyle.SATELLITE) {
-                GoogleMap.MAP_TYPE_HYBRID
-            } else {
-                GoogleMap.MAP_TYPE_NORMAL
-            }
-            refreshMapUi()
-            renderGoogleMapOverlays(client.currentTelemetry())
-            refreshSettingsDiagnostics()
+        btnClearArea.setOnClickListener {
+            clearActiveWorkArea()
         }
         tvVisualInitStatus = findViewById(R.id.tvVisualInitStatus)
         findViewById<Button>(R.id.btnVisualInit).setOnClickListener {
@@ -450,15 +413,6 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         }
         findViewById<Button>(R.id.btnRecenterMap).setOnClickListener {
             recenterGoogleMap()
-        }
-        btnToggleMapFallback.setOnClickListener {
-            val useFallback = mapControllerState.mode == MapRenderMode.GOOGLE_MAPS
-            mapControllerState.selectManualFallback(useFallback)
-            if (!useFallback) {
-                ensureGoogleMapAttached()
-            }
-            refreshMapUi()
-            refreshSettingsDiagnostics()
         }
         btnEnableLocationSettings.setOnClickListener {
             if (mapControllerState.shouldShowEnableLocationAction()) {
@@ -480,15 +434,17 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         }
     }
 
-    private fun deleteConfirmedWorkArea() {
-        workAreaSession.clearConfirmed()
-        robotMapView.clearDrawnWorkArea()
+    private fun clearActiveWorkArea() {
+        workAreaSession.clear()
+        mapDrawingOverlay.clearStroke()
+        mapDrawingOverlay.drawingEnabled = workAreaSession.drawingModeEnabled
         try {
             if (workAreaStorageFile.exists()) workAreaStorageFile.delete()
         } catch (_: Exception) {
         }
         workAreaPolygon?.remove()
         workAreaPolygon = null
+        removeDraftOverlays()
         refreshMapUi()
         renderGoogleMapOverlays(client.currentTelemetry())
     }
@@ -502,7 +458,6 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private fun setupMapDrawingOverlay() {
         mapDrawingOverlay.listener = object : MapDrawingOverlayView.Listener {
             override fun onDrawStart(screenX: Float, screenY: Float) {
-                workAreaSession.beginStroke()
                 addPointFromOverlay(screenX, screenY, enforceSpacing = false)
             }
 
@@ -688,11 +643,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     override fun onMapReady(map: GoogleMap) {
         googleMap = map
         try {
-            map.mapType = if (mapControllerState.layerStyle == MapLayerStyle.SATELLITE) {
-                GoogleMap.MAP_TYPE_HYBRID
-            } else {
-                GoogleMap.MAP_TYPE_NORMAL
-            }
+            map.mapType = GoogleMap.MAP_TYPE_HYBRID
             map.uiSettings.isZoomControlsEnabled = true
             map.uiSettings.isCompassEnabled = true
             map.uiSettings.isZoomGesturesEnabled = true
@@ -813,7 +764,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         if (mapControllerState.mode == MapRenderMode.GOOGLE_MAPS && workAreaSession.confirmedVertices.size >= 3) {
             return workAreaSession.toLocalMetricPolygon(geoAnchor)
         }
-        return robotMapView.getDrawnWorkArea()
+        return emptyList()
     }
 
     private fun currentRobotPositionSource(t: TelemetrySnapshot): RobotPositionSource = when {
@@ -883,24 +834,15 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         val showGoogle = mapControllerState.mode == MapRenderMode.GOOGLE_MAPS
         googleMapContainer.visibility = if (showGoogle) View.VISIBLE else View.GONE
         mapDrawingOverlay.visibility = if (showGoogle) View.VISIBLE else View.GONE
-        robotMapView.visibility = if (showGoogle) View.GONE else View.VISIBLE
 
-        btnToggleMapType.isEnabled = showGoogle
-        btnToggleMapType.text = if (mapControllerState.layerStyle == MapLayerStyle.SATELLITE) {
-            "View: Satellite"
-        } else {
-            "View: Standard"
-        }
-        btnToggleMapFallback.text = if (showGoogle) "Use Local Grid" else "Use Google Maps"
+        btnToggleDrawMode.isEnabled = showGoogle
         btnToggleDrawMode.text = if (workAreaSession.drawingModeEnabled) "Drawing ON" else "Select Area"
         btnToggleDrawMode.setBackgroundColor(
             Color.parseColor(if (workAreaSession.drawingModeEnabled) "#E65100" else "#2E5E46")
         )
         val validation = workAreaSession.validate()
-        btnConfirmArea.isEnabled = workAreaSession.canConfirm()
-        findViewById<Button>(R.id.btnUndoAreaPoint).isEnabled = workAreaSession.canUndo
-        findViewById<Button>(R.id.btnClearArea).isEnabled =
-            workAreaSession.hasDraft || workAreaSession.hasConfirmedArea
+        btnConfirmArea.isEnabled = showGoogle && workAreaSession.canConfirm()
+        btnClearArea.isEnabled = workAreaSession.hasDraft || workAreaSession.hasConfirmedArea
 
         val pts = workAreaSession.vertices.size
         val status = when {
@@ -1200,7 +1142,6 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             preflightDiag
         )
 
-        robotMapView.updateTelemetry(t)
         refreshVisualInitUi(t)
         if (activeSection == Section.MAP && mapControllerState.mode == MapRenderMode.GOOGLE_MAPS) {
             renderGoogleMapOverlays(t)

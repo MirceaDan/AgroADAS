@@ -4,12 +4,11 @@ import java.util.Locale
 
 enum class MapRenderMode {
     GOOGLE_MAPS,
-    OFFLINE_GRID_FALLBACK
+    UNAVAILABLE
 }
 
 enum class MapLayerStyle {
-    SATELLITE,
-    STANDARD
+    SATELLITE
 }
 
 enum class LocationPermissionState {
@@ -58,9 +57,8 @@ fun interface RssiProximityProvider {
 }
 
 /**
- * Pure state machine governing Google Maps availability, API key checks, map layer style
- * (Satellite vs Standard), location permissions, GPS accuracy, map-loading errors, and
- * automatic fallback to the offline [RobotMapView].
+ * Pure state machine governing Google Maps Satellite availability, API key checks,
+ * location permissions, GPS accuracy, and map-loading errors.
  */
 class MapControllerState(
     val apiKeyConfigured: Boolean,
@@ -69,12 +67,11 @@ class MapControllerState(
     var mode: MapRenderMode = if (apiKeyConfigured && playServicesAvailable) {
         MapRenderMode.GOOGLE_MAPS
     } else {
-        MapRenderMode.OFFLINE_GRID_FALLBACK
+        MapRenderMode.UNAVAILABLE
     }
         private set
 
-    var layerStyle: MapLayerStyle = MapLayerStyle.SATELLITE
-        private set
+    val layerStyle: MapLayerStyle = MapLayerStyle.SATELLITE
 
     var locationPermission: LocationPermissionState = LocationPermissionState.NOT_REQUESTED
         private set
@@ -123,32 +120,12 @@ class MapControllerState(
 
     private fun initialBanner(): String = when {
         !apiKeyConfigured ->
-            "OFFLINE LOCAL GRID FALLBACK — Google Maps API key is not configured in this build. " +
+            "GOOGLE MAPS SATELLITE UNAVAILABLE — Google Maps API key is not configured in this build. " +
                 "Set MAPS_API_KEY in android/maps.properties (or AGROADAS_MAPS_API_KEY) and rebuild. Robot TCP control remains operational."
         !playServicesAvailable ->
-            "OFFLINE LOCAL GRID FALLBACK — Google Play Services unavailable on this device. Robot TCP control remains operational."
+            "GOOGLE MAPS SATELLITE UNAVAILABLE — Google Play Services unavailable on this device. Robot TCP control remains operational."
         else ->
-            "Google Maps ready (${layerStyle.name}) — loading tiles; tap Select Area to draw a geographic work area."
-    }
-
-    fun toggleLayerStyle(): MapLayerStyle {
-        layerStyle = if (layerStyle == MapLayerStyle.SATELLITE) {
-            MapLayerStyle.STANDARD
-        } else {
-            MapLayerStyle.SATELLITE
-        }
-        if (mode == MapRenderMode.GOOGLE_MAPS && mapInitialized && !tileLoadTimedOut) {
-            statusBanner = if (mapTilesLoaded) {
-                "Google Maps (${layerStyle.name}) — tap Select Area to draw a geographic work area."
-            } else {
-                "Google Maps (${layerStyle.name}) — loading map tiles..."
-            }
-        }
-        return layerStyle
-    }
-
-    fun setLayerStyle(style: MapLayerStyle) {
-        layerStyle = style
+            "Google Maps Satellite ready — loading tiles; tap Select Area to draw a geographic work area."
     }
 
     fun onLocationPermissionResult(granted: Boolean) {
@@ -304,7 +281,7 @@ class MapControllerState(
 
     fun onGoogleMapReady() {
         if (!apiKeyConfigured || !playServicesAvailable) {
-            mode = MapRenderMode.OFFLINE_GRID_FALLBACK
+            mode = MapRenderMode.UNAVAILABLE
             return
         }
         mapInitialized = true
@@ -314,13 +291,13 @@ class MapControllerState(
         mode = MapRenderMode.GOOGLE_MAPS
         statusBanner = when (locationState) {
             LocationServiceState.PERMISSION_DENIED ->
-                "Google Maps ready (${layerStyle.name}, location denied) — loading tiles; pan manually and tap Select Area."
+                "Google Maps Satellite ready (location denied) — loading tiles; pan manually and tap Select Area."
             LocationServiceState.PERMISSION_REVOKED ->
-                "Google Maps ready (${layerStyle.name}, location revoked) — loading tiles; pan manually or re-enable in App Settings."
+                "Google Maps Satellite ready (location revoked) — loading tiles; pan manually or re-enable in App Settings."
             LocationServiceState.LOCATION_SERVICE_DISABLED ->
-                "Google Maps ready (${layerStyle.name}, GPS OFF) — tap Enable GPS or pan manually."
+                "Google Maps Satellite ready (GPS OFF) — tap Enable GPS or pan manually."
             else ->
-                "Google Maps ready (${layerStyle.name}) — loading tiles; tap Select Area to draw a geographic work area."
+                "Google Maps Satellite ready — loading tiles; tap Select Area to draw a geographic work area."
         }
     }
 
@@ -331,11 +308,11 @@ class MapControllerState(
         lastErrorReason = null
         statusBanner = when (locationState) {
             LocationServiceState.LOCATION_SERVICE_DISABLED ->
-                "Google Maps (${layerStyle.name}, GPS OFF) — tap Enable GPS or pan manually."
+                "Google Maps Satellite (GPS OFF) — tap Enable GPS or pan manually."
             LocationServiceState.PERMISSION_DENIED, LocationServiceState.PERMISSION_REVOKED ->
-                "Google Maps (${layerStyle.name}, location off) — pan manually and tap Select Area."
+                "Google Maps Satellite (location off) — pan manually and tap Select Area."
             else ->
-                "Google Maps (${layerStyle.name}) — tiles loaded; tap Select Area to draw a geographic work area."
+                "Google Maps Satellite — tiles loaded; tap Select Area to draw a geographic work area."
         }
     }
 
@@ -349,7 +326,7 @@ class MapControllerState(
             "Map container initialized but tiles did not load (check Google Cloud: enable 'Maps SDK for Android', Billing, and API key restrictions for com.agroadas.controller)"
         }
         statusBanner = if (!networkAvailable) {
-            "MAP TILES UNAVAILABLE (OFFLINE) — No internet connection for Google Maps tiles. Switch to Local Grid; robot TCP control remains operational."
+            "MAP TILES UNAVAILABLE (OFFLINE) — No internet connection for Google Maps Satellite tiles. Robot TCP control remains operational."
         } else {
             "BLANK MAP TILES DETECTED — Google Maps container loaded but imagery did not render. Verify 'Maps SDK for Android' & Billing in Google Cloud (see Settings Diagnostics / Logcat 'Google Maps Android API')."
         }
@@ -359,25 +336,8 @@ class MapControllerState(
         mapInitialized = false
         mapTilesLoaded = false
         lastErrorReason = reason
-        mode = MapRenderMode.OFFLINE_GRID_FALLBACK
-        statusBanner = "OFFLINE LOCAL GRID FALLBACK — Google Maps failed ($reason). Check API key, Maps SDK for Android enablement, billing, and network."
-    }
-
-    fun selectManualFallback(useFallback: Boolean) {
-        if (useFallback) {
-            mode = MapRenderMode.OFFLINE_GRID_FALLBACK
-            statusBanner = "OFFLINE LOCAL GRID FALLBACK (manual) — robot control & TCP remain independent of Google Maps."
-        } else if (apiKeyConfigured && playServicesAvailable) {
-            mode = MapRenderMode.GOOGLE_MAPS
-            statusBanner = if (tileLoadTimedOut) {
-                "BLANK MAP TILES DETECTED — Check Settings Diagnostics for Maps SDK for Android & Billing setup."
-            } else {
-                "Google Maps (${layerStyle.name}) — tap Select Area to draw a geographic work area."
-            }
-        } else {
-            mode = MapRenderMode.OFFLINE_GRID_FALLBACK
-            statusBanner = initialBanner()
-        }
+        mode = MapRenderMode.UNAVAILABLE
+        statusBanner = "GOOGLE MAPS SATELLITE UNAVAILABLE — Google Maps failed ($reason). Check API key, Maps SDK for Android enablement, billing, and network."
     }
 
     fun diagnosticsSummary(): String = buildString {

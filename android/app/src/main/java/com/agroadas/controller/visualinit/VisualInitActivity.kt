@@ -3,8 +3,10 @@ package com.agroadas.controller.visualinit
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -70,9 +72,9 @@ class VisualInitActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var btnConfirm: Button
 
     private val analysisExecutor = Executors.newSingleThreadExecutor()
-    private val geolocator = VisualGeolocator()
+    private lateinit var geolocator: VisualGeolocator
     private val consistency = ObservationConsistency()
-    private lateinit var detector: TractorDetector
+    private lateinit var detector: OnnxTractorDetector
     private lateinit var sensorManager: SensorManager
     private val fused by lazy { LocationServices.getFusedLocationProviderClient(this) }
 
@@ -107,11 +109,11 @@ class VisualInitActivity : AppCompatActivity(), SensorEventListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         detector = OnnxTractorDetector(this)
+        geolocator = VisualGeolocator(VisualGeolocatorConfig(tractorClassId = detector.activeTractorClassId))
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         buildUi()
         if (!detector.isAvailable()) {
-            tvStatus.text = "Tractor detector model not installed (assets/models/tractor_best.onnx). " +
-                "No position can be proposed."
+            tvStatus.text = "${detector.loadError ?: "Tractor detector model unavailable."}\nNo position can be proposed."
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             startCamera()
@@ -274,10 +276,35 @@ class VisualInitActivity : AppCompatActivity(), SensorEventListener {
                 calibrationNote = cal?.let { "Intrinsics: ${it.source}" }
                     ?: "Intrinsics unavailable or image crop differs from the sensor array"
             }
-            val bmp = image.toBitmap()
-            val px = IntArray(w * h)
-            bmp.getPixels(px, 0, w, 0, 0, w, h)
-            val dets = if (detector.isAvailable()) detector.detect(DetectorFrame(w, h, px)) else emptyList()
+            if (!detector.isAvailable()) {
+                val err = detector.loadError ?: "Tractor detector model unavailable."
+                runOnUiThread {
+                    overlay.setDetections(emptyList(), null, w, h, image.imageInfo.rotationDegrees, false)
+                    btnConfirm.isEnabled = false
+                    tvStatus.text = "Detector unavailable: $err\n$calibrationNote"
+                }
+                return
+            }
+
+            val rotation = image.imageInfo.rotationDegrees
+            val nativeBmp = image.toBitmap()
+            val uprightBmp = if (UprightFrameMapper.normalizeRotation(rotation) != 0) {
+                val m = Matrix().apply { postRotate(rotation.toFloat()) }
+                Bitmap.createBitmap(nativeBmp, 0, 0, w, h, m, true)
+            } else {
+                nativeBmp
+            }
+            val upW = uprightBmp.width
+            val upH = uprightBmp.height
+            val px = IntArray(upW * upH)
+            uprightBmp.getPixels(px, 0, upW, 0, 0, upW, upH)
+            if (uprightBmp !== nativeBmp) uprightBmp.recycle()
+            nativeBmp.recycle()
+
+            val uprightDets = detector.detect(DetectorFrame(upW, upH, px))
+            val dets = uprightDets.map { d ->
+                d.copy(box = UprightFrameMapper.uprightToNativeBox(d.box, w, h, rotation))
+            }
             val result = geolocator.estimate(
                 VisualInitInputs(
                     detections = dets,
@@ -292,7 +319,6 @@ class VisualInitActivity : AppCompatActivity(), SensorEventListener {
             consistency.add(result)
             lastResult = result
             lastResultAtMs = now
-            val rotation = image.imageInfo.rotationDegrees
             runOnUiThread { render(result, dets, w, h, rotation) }
         } catch (t: Throwable) {
             runOnUiThread { tvStatus.text = "Analysis error: ${t.javaClass.simpleName}" }
@@ -306,8 +332,10 @@ class VisualInitActivity : AppCompatActivity(), SensorEventListener {
         val incons = consistency.inconsistencyReason()
         btnConfirm.isEnabled = r.confirmable && incons == null
         tvStatus.text = buildString {
+            detector.lastInferenceError?.let { appendLine(it) }
             appendLine("${r.status.label}: ${r.reason}")
-            appendLine(calibrationNote)
+            val latStr = detector.lastInferenceMs?.let { "%.0f ms (%s)".format(Locale.US, it, detector.executionProvider) } ?: "n/a"
+            appendLine("$calibrationNote | Inference: $latStr")
             r.detection?.let { appendLine("Detector score %.2f (NOT position confidence) - %s".format(Locale.US, it.confidence, r.detectorName)) }
             r.gpsAccuracyM?.let { append("GPS ±%.1f m (age %d ms) ".format(Locale.US, it, r.gpsAgeMs ?: -1)) }
             r.orientationSensorAccuracy?.let { append("| compass acc %d/3 (age %d ms)".format(Locale.US, it, r.orientationAgeMs ?: -1)) }

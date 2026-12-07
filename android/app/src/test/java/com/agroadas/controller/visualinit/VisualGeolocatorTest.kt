@@ -402,4 +402,42 @@ class VisualGeolocatorTest {
         val fresh = PreflightGate.evaluate(telemetry(loc = LocalizationTelemetry(status = "UNAVAILABLE")), area, "MOWING")
         assertEquals(unknown.state, fresh.state)
     }
+
+    @Test
+    fun uprightFrameMapperRoundTripsAllRotations() {
+        val bufW = 640
+        val bufH = 480
+        val uprightBox = PixelBox(100.0, 120.0, 260.0, 300.0)
+        for (rot in intArrayOf(0, 90, 180, 270)) {
+            val nativeBox = UprightFrameMapper.uprightToNativeBox(uprightBox, bufW, bufH, rot)
+            val p1 = UprightFrameMapper.nativeToUprightPoint(nativeBox.left, nativeBox.top, bufW, bufH, rot)
+            val p2 = UprightFrameMapper.nativeToUprightPoint(nativeBox.right, nativeBox.bottom, bufW, bufH, rot)
+            val rtLeft = kotlin.math.min(p1.first, p2.first)
+            val rtRight = kotlin.math.max(p1.first, p2.first)
+            val rtTop = kotlin.math.min(p1.second, p2.second)
+            val rtBottom = kotlin.math.max(p1.second, p2.second)
+            assertEquals("rot=$rot left", uprightBox.left, rtLeft, 1e-6)
+            assertEquals("rot=$rot right", uprightBox.right, rtRight, 1e-6)
+            assertEquals("rot=$rot top", uprightBox.top, rtTop, 1e-6)
+            assertEquals("rot=$rot bottom", uprightBox.bottom, rtBottom, 1e-6)
+        }
+    }
+
+    @Test
+    fun singleClassTractorDecoderAndGeolocatorWithClassIdZero() {
+        val na = 2; val nc = 1
+        val out = FloatArray((4 + nc) * na)
+        // Anchor 0: high confidence tractor at center of 640x480 image (scale=1.0, padY=80)
+        out[0] = 320f; out[na] = 320f; out[2 * na] = 120f; out[3 * na] = 100f; out[4 * na] = 0.88f
+        // Anchor 1: below threshold
+        out[1] = 100f; out[na + 1] = 100f; out[2 * na + 1] = 40f; out[3 * na + 1] = 40f; out[4 * na + 1] = 0.12f
+        val dets = YoloDecoder.decode(out, nc, na, 640, 640, 480, listOf("tractor"))
+        assertEquals(1, dets.size)
+        assertEquals(0, dets[0].classId)
+        assertEquals("tractor", dets[0].label)
+
+        val singleClassGeo = VisualGeolocator(VisualGeolocatorConfig(tractorClassId = 0))
+        val r = singleClassGeo.estimate(inputs(detections = dets))
+        assertTrue("Single-class tractor (id=0) should produce valid estimate: ${r.reason}", r.confirmable)
+    }
 }
