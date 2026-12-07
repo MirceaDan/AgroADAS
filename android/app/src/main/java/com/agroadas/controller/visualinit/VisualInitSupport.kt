@@ -116,6 +116,68 @@ object UprightFrameMapper {
 }
 
 /**
+ * Normalizes a SensorEvent.timestamp (nanoseconds) into the elapsedRealtime millisecond clock
+ * domain used by Location.elapsedRealtimeNanos and SystemClock.elapsedRealtime().
+ *
+ * Most Android devices use elapsedRealtimeNanos for SensorEvent.timestamp, but some sensor HALs
+ * report uptimeNanos or epoch nanoseconds. When the hardware timestamp is within [maxDomainDeltaMs]
+ * of [nowElapsedMs] we preserve it; otherwise we fall back to [nowElapsedMs] to prevent bogus
+ * negative or multi-second ages from mismatched clock domains.
+ */
+object SensorTimestampNormalizer {
+    fun toElapsedRealtimeMs(
+        eventTimestampNanos: Long,
+        nowElapsedMs: Long,
+        maxDomainDeltaMs: Long = 5_000L
+    ): Long {
+        if (eventTimestampNanos <= 0L) return nowElapsedMs
+        val candidateMs = eventTimestampNanos / 1_000_000L
+        return if (kotlin.math.abs(candidateMs - nowElapsedMs) <= maxDomainDeltaMs) {
+            candidateMs
+        } else {
+            nowElapsedMs
+        }
+    }
+}
+
+data class VisualInitConfirmUiState(
+    val canConfirm: Boolean,
+    val blockingReason: String?
+)
+
+/**
+ * Pure confirmation gate for the VisualInitActivity UI button. Never depends on Raspberry Pi
+ * connectivity, TCP state, or robot telemetry.
+ */
+object VisualInitConfirmationEvaluator {
+    fun evaluate(
+        detectorAvailable: Boolean,
+        detectorLoadError: String?,
+        result: VisualInitResult?,
+        consistencyReason: String?,
+        resultAgeMs: Long,
+        maxConfirmFreshnessMs: Long = 3_000L
+    ): VisualInitConfirmUiState {
+        if (!detectorAvailable) {
+            return VisualInitConfirmUiState(false, detectorLoadError ?: "Tractor detector model unavailable")
+        }
+        if (result == null) {
+            return VisualInitConfirmUiState(false, "Waiting for first camera frame")
+        }
+        if (!result.confirmable) {
+            return VisualInitConfirmUiState(false, "${result.status.label}: ${result.reason}")
+        }
+        if (resultAgeMs > maxConfirmFreshnessMs || resultAgeMs < 0L) {
+            return VisualInitConfirmUiState(false, "Estimate expired (${resultAgeMs} ms old); hold steady for a fresh frame")
+        }
+        if (consistencyReason != null) {
+            return VisualInitConfirmUiState(false, consistencyReason)
+        }
+        return VisualInitConfirmUiState(true, null)
+    }
+}
+
+/**
  * Optional temporal consistency check over consecutive single-frame estimates. It only gates
  * confirmation; it never produces a metric depth by itself (each frame has its own metric range
  * from the ground-plane model).

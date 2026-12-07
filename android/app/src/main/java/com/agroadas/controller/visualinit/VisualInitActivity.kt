@@ -164,10 +164,18 @@ class VisualInitActivity : AppCompatActivity(), SensorEventListener {
 
     private fun confirm() {
         val r = lastResult
-        val fresh = SystemClock.elapsedRealtime() - lastResultAtMs <= CONFIRM_FRESHNESS_MS
-        val incons = consistency.inconsistencyReason()
-        if (r == null || !r.confirmable || !fresh || incons != null) {
-            tvStatus.text = "Cannot confirm: ${incons ?: "no fresh valid estimate"}"
+        val ageMs = if (lastResultAtMs > 0L) SystemClock.elapsedRealtime() - lastResultAtMs else Long.MAX_VALUE
+        val uiState = VisualInitConfirmationEvaluator.evaluate(
+            detectorAvailable = detector.isAvailable(),
+            detectorLoadError = detector.loadError,
+            result = r,
+            consistencyReason = consistency.inconsistencyReason(),
+            resultAgeMs = ageMs,
+            maxConfirmFreshnessMs = CONFIRM_FRESHNESS_MS
+        )
+        if (!uiState.canConfirm || r == null) {
+            btnConfirm.isEnabled = false
+            tvStatus.text = "Cannot confirm: ${uiState.blockingReason ?: "no fresh valid estimate"}"
             return
         }
         VisualInitHandoff.pending = r
@@ -212,9 +220,13 @@ class VisualInitActivity : AppCompatActivity(), SensorEventListener {
             GeomagneticField(it.latitude.toFloat(), it.longitude.toFloat(), if (it.hasAltitude()) it.altitude.toFloat() else 0f, System.currentTimeMillis()).declination.toDouble()
         }
         val headingAcc = if (event.values.size > 4 && event.values[4] >= 0f) event.values[4].toDouble() else null
+        val timestampMs = SensorTimestampNormalizer.toElapsedRealtimeMs(
+            eventTimestampNanos = event.timestamp,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
         lastOrientation = DeviceOrientationSample(
             Mat3(DoubleArray(9) { r[it].toDouble() }),
-            event.timestamp / 1_000_000L,
+            timestampMs,
             if (event.accuracy >= 0) event.accuracy else sensorAccuracy,
             headingAcc,
             decl
@@ -261,7 +273,13 @@ class VisualInitActivity : AppCompatActivity(), SensorEventListener {
 
     private fun analyze(image: ImageProxy) {
         try {
-            val now = SystemClock.elapsedRealtime()
+            // Snapshot frame timestamp and concurrent phone sensor state BEFORE running CPU ONNX
+            // inference (~300-600 ms on mobile CPU). Reading lastOrientation after inference caused
+            // negative orientation ages (e.g. -472 ms) because the rotation sensor kept advancing.
+            val frameTimestampMs = SystemClock.elapsedRealtime()
+            val locationAtFrame = lastLocation
+            val orientationAtFrame = lastOrientation
+            val heightAtFrame = cameraHeightM
             val w = image.width
             val h = image.height
             val pc = pendingChars
@@ -281,7 +299,7 @@ class VisualInitActivity : AppCompatActivity(), SensorEventListener {
                 runOnUiThread {
                     overlay.setDetections(emptyList(), null, w, h, image.imageInfo.rotationDegrees, false)
                     btnConfirm.isEnabled = false
-                    tvStatus.text = "Detector unavailable: $err\n$calibrationNote"
+                    tvStatus.text = "Confirm blocked: $err\n$calibrationNote"
                 }
                 return
             }
@@ -308,17 +326,17 @@ class VisualInitActivity : AppCompatActivity(), SensorEventListener {
             val result = geolocator.estimate(
                 VisualInitInputs(
                     detections = dets,
-                    imageTimestampMs = now,
+                    imageTimestampMs = frameTimestampMs,
                     calibration = calibration,
-                    phoneLocation = lastLocation,
-                    orientation = lastOrientation,
-                    cameraHeightM = cameraHeightM,
+                    phoneLocation = locationAtFrame,
+                    orientation = orientationAtFrame,
+                    cameraHeightM = heightAtFrame,
                     detectorName = detector.name
                 )
             )
             consistency.add(result)
             lastResult = result
-            lastResultAtMs = now
+            lastResultAtMs = SystemClock.elapsedRealtime()
             runOnUiThread { render(result, dets, w, h, rotation) }
         } catch (t: Throwable) {
             runOnUiThread { tvStatus.text = "Analysis error: ${t.javaClass.simpleName}" }
@@ -329,11 +347,22 @@ class VisualInitActivity : AppCompatActivity(), SensorEventListener {
 
     private fun render(r: VisualInitResult, dets: List<TractorDetection>, w: Int, h: Int, rotationDeg: Int) {
         overlay.setDetections(dets, r.detection, w, h, rotationDeg, r.confirmable)
-        val incons = consistency.inconsistencyReason()
-        btnConfirm.isEnabled = r.confirmable && incons == null
+        val uiState = VisualInitConfirmationEvaluator.evaluate(
+            detectorAvailable = detector.isAvailable(),
+            detectorLoadError = detector.loadError,
+            result = r,
+            consistencyReason = consistency.inconsistencyReason(),
+            resultAgeMs = 0L,
+            maxConfirmFreshnessMs = CONFIRM_FRESHNESS_MS
+        )
+        btnConfirm.isEnabled = uiState.canConfirm
         tvStatus.text = buildString {
             detector.lastInferenceError?.let { appendLine(it) }
-            appendLine("${r.status.label}: ${r.reason}")
+            if (uiState.canConfirm) {
+                appendLine("Ready to confirm initial position (Pi connection not required)")
+            } else {
+                appendLine("Confirm blocked: ${uiState.blockingReason}")
+            }
             val latStr = detector.lastInferenceMs?.let { "%.0f ms (%s)".format(Locale.US, it, detector.executionProvider) } ?: "n/a"
             appendLine("$calibrationNote | Inference: $latStr")
             r.detection?.let { appendLine("Detector score %.2f (NOT position confidence) - %s".format(Locale.US, it.confidence, r.detectorName)) }
@@ -345,15 +374,14 @@ class VisualInitActivity : AppCompatActivity(), SensorEventListener {
                     Locale.US, r.rangeM, r.bearingTrueDeg, r.rangeSensitivityMPerDeg, r.lateralSensitivityMPerDeg))
                 appendLine("Lat %.6f  Lon %.6f".format(Locale.US, r.latitudeDeg, r.longitudeDeg))
                 r.warnings.forEach { appendLine("• $it") }
-                if (incons != null) appendLine("Confirm disabled: $incons")
             } else if (cameraHeightM == null) {
-                appendLine("Enter the camera height above ground to enable ranging.")
+                appendLine("Enter the camera height above ground (0.3–3.0 m) to enable ranging.")
             }
         }
     }
 
     companion object {
-        private const val CONFIRM_FRESHNESS_MS = 1500L
+        private const val CONFIRM_FRESHNESS_MS = 3_000L
     }
 }
 

@@ -111,8 +111,8 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private lateinit var mapDrawingOverlay: MapDrawingOverlayView
     private lateinit var tvWorkAreaSummary: TextView
     private lateinit var btnToggleDrawMode: Button
-    private lateinit var btnConfirmArea: Button
     private lateinit var btnClearArea: Button
+    private lateinit var btnToggleMapLayer: Button
 
     private lateinit var mapControllerState: MapControllerState
     private val workAreaSession = WorkAreaSession()
@@ -291,8 +291,8 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         mapDrawingOverlay = findViewById(R.id.mapDrawingOverlay)
         tvWorkAreaSummary = findViewById(R.id.tvWorkAreaSummary)
         btnToggleDrawMode = findViewById(R.id.btnToggleDrawMode)
-        btnConfirmArea = findViewById(R.id.btnConfirmArea)
         btnClearArea = findViewById(R.id.btnClearArea)
+        btnToggleMapLayer = findViewById(R.id.btnToggleMapLayer)
 
         tvRecordingStatus = findViewById(R.id.tvRecordingStatus)
         tvRecordingTimer = findViewById(R.id.tvRecordingTimer)
@@ -340,6 +340,33 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
                 }
                 client.startFollowMe()
             } else {
+                val hadDraft = workAreaSession.hasDraft
+                val prep = workAreaSession.prepareForStart()
+                if (!prep.valid) {
+                    tvWorkAreaSummary.text = "Invalid Work Area: ${prep.reason}"
+                    return@setOnClickListener
+                }
+                mapDrawingOverlay.clearStroke()
+                mapDrawingOverlay.drawingEnabled = false
+                if (hadDraft && workAreaSession.confirmedVertices.isNotEmpty()) {
+                    val first = workAreaSession.confirmedVertices.first()
+                    geoAnchor = GeoAnchor(first.lat, first.lng)
+                    try {
+                        WorkAreaPersistence.saveToFile(
+                            workAreaStorageFile,
+                            PersistedWorkArea(
+                                vertices = workAreaSession.confirmedVertices,
+                                anchor = geoAnchor,
+                                areaSqMeters = GeoAreaCalculator.computeAreaSqMeters(workAreaSession.confirmedVertices),
+                                savedAtMs = System.currentTimeMillis()
+                            )
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
+                refreshMapUi()
+                renderGoogleMapOverlays(telemetry)
+
                 val metricPoly = activeMetricWorkArea()
                 if (usingTcp) {
                     val report = evaluateCurrentPreflight(telemetry, metricPoly, selected)
@@ -374,38 +401,22 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
             if (mapControllerState.mode == MapRenderMode.GOOGLE_MAPS) {
                 val next = !workAreaSession.drawingModeEnabled
                 workAreaSession.setDrawingMode(next)
+                mapDrawingOverlay.clearStroke()
                 mapDrawingOverlay.drawingEnabled = next
                 refreshMapUi()
-            }
-        }
-        btnConfirmArea.setOnClickListener {
-            val validation = workAreaSession.validate()
-            if (validation.valid && workAreaSession.confirm()) {
-                mapDrawingOverlay.drawingEnabled = false
-                if (workAreaSession.confirmedVertices.isNotEmpty()) {
-                    val first = workAreaSession.confirmedVertices.first()
-                    geoAnchor = GeoAnchor(first.lat, first.lng)
-                    try {
-                        WorkAreaPersistence.saveToFile(
-                            workAreaStorageFile,
-                            PersistedWorkArea(
-                                vertices = workAreaSession.confirmedVertices,
-                                anchor = geoAnchor,
-                                areaSqMeters = GeoAreaCalculator.computeAreaSqMeters(workAreaSession.confirmedVertices),
-                                savedAtMs = System.currentTimeMillis()
-                            )
-                        )
-                    } catch (_: Exception) {
-                    }
-                }
-                refreshMapUi()
                 renderGoogleMapOverlays(client.currentTelemetry())
-            } else {
-                tvWorkAreaSummary.text = "Invalid Work Area: ${validation.reason}"
             }
         }
         btnClearArea.setOnClickListener {
-            clearActiveWorkArea()
+            handleClearButton()
+        }
+        btnToggleMapLayer.setOnClickListener {
+            if (mapControllerState.mode == MapRenderMode.GOOGLE_MAPS) {
+                val nextLayer = mapControllerState.toggleLayerStyle()
+                applyGoogleMapLayerStyle(nextLayer)
+                refreshMapUi()
+                renderGoogleMapOverlays(client.currentTelemetry())
+            }
         }
         tvVisualInitStatus = findViewById(R.id.tvVisualInitStatus)
         findViewById<Button>(R.id.btnVisualInit).setOnClickListener {
@@ -434,10 +445,36 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         }
     }
 
+    private fun applyGoogleMapLayerStyle(style: MapLayerStyle) {
+        googleMap?.mapType = when (style) {
+            MapLayerStyle.SATELLITE -> GoogleMap.MAP_TYPE_HYBRID
+            MapLayerStyle.STANDARD -> GoogleMap.MAP_TYPE_NORMAL
+        }
+    }
+
+    private fun handleClearButton() {
+        if (workAreaSession.hasDraft || workAreaSession.drawingModeEnabled) {
+            // Cancels only the current draft; never silently deletes an existing saved work area.
+            workAreaSession.clearDraft()
+            mapDrawingOverlay.clearStroke()
+            mapDrawingOverlay.drawingEnabled = false
+            removeDraftOverlays()
+            refreshMapUi()
+            renderGoogleMapOverlays(client.currentTelemetry())
+        } else if (workAreaSession.hasConfirmedArea) {
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Clear saved work area?")
+                .setMessage("Remove the active saved work area from the map and storage?")
+                .setPositiveButton("Clear") { _, _ -> clearActiveWorkArea() }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
     private fun clearActiveWorkArea() {
-        workAreaSession.clear()
+        workAreaSession.clearAll()
         mapDrawingOverlay.clearStroke()
-        mapDrawingOverlay.drawingEnabled = workAreaSession.drawingModeEnabled
+        mapDrawingOverlay.drawingEnabled = false
         try {
             if (workAreaStorageFile.exists()) workAreaStorageFile.delete()
         } catch (_: Exception) {
@@ -643,7 +680,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     override fun onMapReady(map: GoogleMap) {
         googleMap = map
         try {
-            map.mapType = GoogleMap.MAP_TYPE_HYBRID
+            applyGoogleMapLayerStyle(mapControllerState.layerStyle)
             map.uiSettings.isZoomControlsEnabled = true
             map.uiSettings.isCompassEnabled = true
             map.uiSettings.isZoomGesturesEnabled = true
@@ -840,17 +877,18 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
         btnToggleDrawMode.setBackgroundColor(
             Color.parseColor(if (workAreaSession.drawingModeEnabled) "#E65100" else "#2E5E46")
         )
+        btnToggleMapLayer.isEnabled = showGoogle
+        btnToggleMapLayer.text = if (mapControllerState.layerStyle == MapLayerStyle.SATELLITE) "Satellite" else "Standard"
         val validation = workAreaSession.validate()
-        btnConfirmArea.isEnabled = showGoogle && workAreaSession.canConfirm()
-        btnClearArea.isEnabled = workAreaSession.hasDraft || workAreaSession.hasConfirmedArea
+        btnClearArea.isEnabled = workAreaSession.hasDraft || workAreaSession.drawingModeEnabled || workAreaSession.hasConfirmedArea
 
         val pts = workAreaSession.vertices.size
         val status = when {
-            workAreaSession.confirmed -> "Confirmed & saved"
             workAreaSession.hasDraft && pts >= 3 && !validation.valid -> validation.reason
+            workAreaSession.hasDraft && pts >= 3 -> "Selected · press Start or Clear"
             workAreaSession.drawingModeEnabled -> "Drawing..."
+            workAreaSession.confirmed -> "Active work area · press Start"
             pts >= 3 && !validation.valid -> validation.reason
-            pts >= 3 -> "Ready to confirm"
             else -> "Tap Select Area to draw"
         }
         tvWorkAreaSummary.text = String.format(

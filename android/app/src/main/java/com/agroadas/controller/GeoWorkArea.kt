@@ -228,11 +228,16 @@ object WorkAreaPersistence {
 }
 
 /**
- * Manages the single active geographic work-area polygon lifecycle independently of MapView state.
- * Vertices are WGS84 [GeoPoint]s, so zooming or panning never distorts the work area.
+ * Manages the authoritative geographic work-area polygon lifecycle independently of MapView state.
+ * Vertices are WGS84 [GeoPoint]s, so zooming, panning, or switching Satellite/Standard never
+ * distorts or resurrects geometry.
  *
- * Workflow: draw draft → inspect → Confirm, or Clear and redraw from scratch.
- * Only the explicitly confirmed polygon is exposed to the coverage planner ([toLocalMetricPolygon]).
+ * Simplified workflow: Select Area (draw draft) -> Start (validates & activates) or Clear (cancels draft).
+ * [_draft] and [_confirmed] are strictly separate:
+ *  - [clearDraft] cancels only the in-progress draft without touching a saved active work area.
+ *  - [clearAll] explicitly removes both draft and active/confirmed work area.
+ *  - [prepareForStart] validates and promotes a valid draft directly on Start (no separate Confirm step).
+ *  - [toLocalMetricPolygon] exposes ONLY the active/confirmed work area to the coverage planner.
  */
 class WorkAreaSession(
     private val minSampleSpacingM: Double = 0.45
@@ -243,19 +248,19 @@ class WorkAreaSession(
     private val _draft = mutableListOf<GeoPoint>()
     private val _confirmed = mutableListOf<GeoPoint>()
 
-    /** In-progress, unconfirmed drawing only. */
+    /** In-progress, unstarted drawing only. */
     val draftVertices: List<GeoPoint> get() = _draft.toList()
 
-    /** The single confirmed polygon only (empty if none). */
+    /** The active/persisted work area only (empty if none). */
     val confirmedVertices: List<GeoPoint> get() = _confirmed.toList()
 
     val hasDraft: Boolean get() = _draft.isNotEmpty()
     val hasConfirmedArea: Boolean get() = _confirmed.isNotEmpty()
 
-    /** True when a confirmed area exists and no unconfirmed draft is pending. */
+    /** True when an active work area exists and no draft is pending. */
     val confirmed: Boolean get() = _confirmed.isNotEmpty() && _draft.isEmpty()
 
-    /** Geometry currently shown / validated / measured: the draft if present, else the confirmed area. */
+    /** Geometry currently shown / validated / measured: the draft if present, else the active area. */
     val vertices: List<GeoPoint>
         get() = if (_draft.isNotEmpty()) _draft.toList() else _confirmed.toList()
 
@@ -288,17 +293,37 @@ class WorkAreaSession(
         return true
     }
 
-    /** Completely clears the active work area (both draft and confirmed geometry). */
-    fun clear() {
+    /**
+     * Cancels only the current draft and exits drawing mode.
+     * Never deletes an existing confirmed/persisted work area.
+     */
+    fun clearDraft() {
+        _draft.clear()
+        drawingModeEnabled = false
+    }
+
+    /** Explicitly clears both draft and confirmed/active work-area geometry and exits drawing mode. */
+    fun clearAll() {
         _draft.clear()
         _confirmed.clear()
+        drawingModeEnabled = false
     }
+
+    /** Alias for [clearAll] kept for backwards compatibility in tests. */
+    fun clear() = clearAll()
 
     fun validate(): PolygonValidationResult = GeoAreaCalculator.validatePolygon(vertices)
 
     fun canConfirm(): Boolean = _draft.isNotEmpty() && GeoAreaCalculator.validatePolygon(_draft).valid
 
-    /** Promotes the validated draft to the single confirmed work area and discards the draft. */
+    /** True when pressing Start has a valid draft (preferred) or a valid existing active work area. */
+    fun canStart(): Boolean = if (_draft.isNotEmpty()) {
+        GeoAreaCalculator.validatePolygon(_draft).valid
+    } else {
+        _confirmed.isNotEmpty() && GeoAreaCalculator.validatePolygon(_confirmed).valid
+    }
+
+    /** Promotes the validated draft to the single active work area and discards the draft. */
     fun confirm(): Boolean {
         if (!canConfirm()) return false
         _confirmed.clear()
@@ -306,6 +331,30 @@ class WorkAreaSession(
         _draft.clear()
         drawingModeEnabled = false
         return true
+    }
+
+    /**
+     * Authoritative entry point for Start: if a draft exists, validates and activates it (never
+     * silently falling back to an older area if the draft is invalid). If no draft exists, validates
+     * the existing active work area.
+     */
+    fun prepareForStart(): PolygonValidationResult {
+        if (_draft.isNotEmpty()) {
+            val check = GeoAreaCalculator.validatePolygon(_draft)
+            if (!check.valid) return check
+            _confirmed.clear()
+            _confirmed.addAll(_draft)
+            _draft.clear()
+            drawingModeEnabled = false
+            return PolygonValidationResult(true, "")
+        }
+        if (_confirmed.isEmpty()) {
+            return PolygonValidationResult(false, "Select a work area before starting.")
+        }
+        val check = GeoAreaCalculator.validatePolygon(_confirmed)
+        if (!check.valid) return check
+        drawingModeEnabled = false
+        return PolygonValidationResult(true, "")
     }
 
     fun restoreConfirmed(persistedVertices: List<GeoPoint>): Boolean {
@@ -321,7 +370,7 @@ class WorkAreaSession(
 
     fun formattedArea(): String = GeoAreaCalculator.formatArea(areaSqMeters())
 
-    /** Coverage-planner input: confirmed geometry only, never a draft. */
+    /** Coverage-planner input: active/confirmed geometry only, never an unvalidated or abandoned draft. */
     fun toLocalMetricPolygon(anchor: GeoAnchor): List<Point2D> =
         _confirmed.map { anchor.geoToLocal(it) }
 

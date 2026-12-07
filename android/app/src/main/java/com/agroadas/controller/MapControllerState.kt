@@ -8,7 +8,8 @@ enum class MapRenderMode {
 }
 
 enum class MapLayerStyle {
-    SATELLITE
+    SATELLITE,
+    STANDARD
 }
 
 enum class LocationPermissionState {
@@ -71,7 +72,21 @@ class MapControllerState(
     }
         private set
 
-    val layerStyle: MapLayerStyle = MapLayerStyle.SATELLITE
+    var layerStyle: MapLayerStyle = MapLayerStyle.SATELLITE
+        private set
+
+    fun setLayerStyle(style: MapLayerStyle) {
+        layerStyle = style
+    }
+
+    fun toggleLayerStyle(): MapLayerStyle {
+        layerStyle = if (layerStyle == MapLayerStyle.SATELLITE) {
+            MapLayerStyle.STANDARD
+        } else {
+            MapLayerStyle.SATELLITE
+        }
+        return layerStyle
+    }
 
     var locationPermission: LocationPermissionState = LocationPermissionState.NOT_REQUESTED
         private set

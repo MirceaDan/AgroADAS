@@ -273,6 +273,8 @@ data class VisualGeolocatorConfig(
     val maxGpsAccuracyM: Double = 15.0,
     val maxGpsAgeMs: Long = 10_000L,
     val maxOrientationAgeMs: Long = 500L,
+    /** Small bounded tolerance for hardware sensor/camera pipeline delivery jitter. */
+    val maxSensorFutureSkewMs: Long = 100L,
     val minOrientationSensorAccuracy: Int = 2,
     val maxHeadingAccuracyDeg: Double = 15.0,
     /** Rays closer to the horizon than this are not intersected with the ground (range blows up). */
@@ -385,7 +387,14 @@ class VisualGeolocator(private val config: VisualGeolocatorConfig = VisualGeoloc
                 "Phone GPS accuracy %.1f m exceeds %.1f m".format(loc.accuracyM, config.maxGpsAccuracyM), best
             )
         }
-        if (gpsAge!! < 0 || gpsAge > config.maxGpsAgeMs) {
+        if (gpsAge!! < -config.maxSensorFutureSkewMs) {
+            return reject(
+                VisualInitStatus.GPS_STALE,
+                "Phone GPS timestamp is ${-gpsAge} ms ahead of camera frame (max skew ${config.maxSensorFutureSkewMs} ms)",
+                best
+            )
+        }
+        if (gpsAge > config.maxGpsAgeMs) {
             return reject(VisualInitStatus.GPS_STALE, "Phone GPS fix is ${gpsAge} ms old (max ${config.maxGpsAgeMs} ms)", best)
         }
 
@@ -394,7 +403,14 @@ class VisualGeolocator(private val config: VisualGeolocatorConfig = VisualGeoloc
         if (!ori.worldFromDevice.isRotation()) {
             return reject(VisualInitStatus.ORIENTATION_UNRELIABLE, "Orientation matrix is not a valid rotation", best)
         }
-        if (oriAge!! < 0 || oriAge > config.maxOrientationAgeMs) {
+        if (oriAge!! < -config.maxSensorFutureSkewMs) {
+            return reject(
+                VisualInitStatus.ORIENTATION_UNRELIABLE,
+                "Orientation timestamp is ${-oriAge} ms ahead of camera frame (sensor/clock mismatch; max skew ${config.maxSensorFutureSkewMs} ms)",
+                best
+            )
+        }
+        if (oriAge > config.maxOrientationAgeMs) {
             return reject(VisualInitStatus.ORIENTATION_UNRELIABLE, "Orientation sample is ${oriAge} ms old (max ${config.maxOrientationAgeMs} ms)", best)
         }
         if (ori.sensorAccuracy < config.minOrientationSensorAccuracy) {
