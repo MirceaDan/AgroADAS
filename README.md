@@ -2,6 +2,10 @@
 
 AgroADAS is an autonomous agricultural / garden tractor software stack combining a C++ safety-supervised robot core (for Raspberry Pi), a Python perception/mapping/RSSI-ranging suite, an Android controller application, and a Docker-based CUDA/Android build & verification environment.
 
+![AgroADAS Agricultural Field Segmentation Overview](docs/images/agroadas_field_segmentation.jpg)
+
+*Agricultural field segmentation result distinguishing plowed (red) and unplowed (green) soil regions. Replace `docs/images/agroadas_field_segmentation.jpg` to update this overview image.*
+
 ---
 
 ## Key Features
@@ -16,15 +20,14 @@ AgroADAS is an autonomous agricultural / garden tractor software stack combining
 - Integrates the official **Google Maps SDK for Android** (`com.google.android.gms:play-services-maps:18.2.0`) and **Fused Location Provider** (`play-services-location:21.3.0`).
 - Supports switching between **Satellite** (default) and **Standard** map layers, native pinch-to-zoom/panning, and recentering on phone GPS.
 - Requests runtime location permission (`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`), displays live GPS accuracy (warning when > 15 m), and handles denied permissions gracefully.
-- **Explicit Work-Area Drawing & Persistence Workflow**:
+- **Simplified Work-Area Drawing & Persistence Workflow**:
   1. Open the **Map** section and grant location permission (or pan manually if denied).
-  2. Switch between **Satellite** / **Standard** view and navigate to the target garden or field.
-  3. Tap **Select Area** to enable explicit drawing mode (prevents accidental map panning while drawing).
-  4. Trace or tap the boundary; screen touch points are converted to WGS84 `GeoPoint` coordinates via `GoogleMap.projection.fromScreenLocation(...)`.
-  5. Live polygon rendering, validation (rejecting degenerate and self-intersecting polygons), and geodesic area in **m²** or **hectares** (`GeoAreaCalculator`).
-  6. Use **Undo** or **Clear** to edit/redraw; zooming and panning preserve the geographic polygon.
-  7. Tap **Confirm** to persist the geographic polygon to `filesDir/agroadas/work_area.json` and transform it into the robot's local metric planning frame, then press **Start** to visualize the planned coverage route and simulated robot approach/trajectory.
-- **Offline / Missing-Key Resilience**: If no Google Maps API key is configured, Play Services is unavailable, or map loading fails, the app displays an unmistakable offline local-grid fallback (`RobotMapView`) with actionable diagnostics. Robot control and local TCP communication never depend on Google Maps.
+  2. Switch between **Satellite** (default) and **Standard** view and navigate to the target garden or field.
+  3. Tap **Select Area** to enter drawing mode (prevents accidental map panning while drawing) and trace or tap the boundary; screen touch points are projected to WGS84 `GeoPoint` coordinates via `GoogleMap.projection.fromScreenLocation(...)`.
+  4. Live polygon rendering, validation (rejecting degenerate and self-intersecting polygons), and geodesic area in **m²** or **hectares** (`GeoAreaCalculator`).
+  5. Tap **Clear** to cancel the current draft and redraw from scratch (cancelling a draft never deletes an existing saved work area; clearing a saved area requires explicit confirmation).
+  6. Press **Start** directly to validate, persist (`filesDir/agroadas/work_area.json`, schema v2), transform into the local metric planning frame, and launch the simulation or preflight-gated coverage workflow — no separate Confirm step is required.
+- **Offline / Missing-Key Resilience**: If no Google Maps API key is configured, Play Services is unavailable, or map tiles fail to load, the app displays actionable diagnostics while keeping local TCP robot control and safety controls operational.
 
 #### Google Maps API & Google Cloud Setup
 Do **not** hardcode API keys or commit secrets. Provide your key locally using one of:
