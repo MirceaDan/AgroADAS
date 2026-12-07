@@ -1,0 +1,58 @@
+# AgroADAS Tractor Detector — Dataset Sources, Licensing, and Preparation Policy
+schema_version: 1
+class_names:
+  0: tractor
+
+annotation_policy:
+  single_class_only: true
+  class_id: 0
+  class_name: tractor
+  include_partially_visible: true
+  min_box_width_norm: 0.015
+  min_box_height_norm: 0.015
+  min_box_area_norm: 0.0004
+  max_box_area_norm: 0.98
+  exclude_group_of_boxes: true
+  exclude_depictions: true
+  target_positive_images: 2000
+  negative_sample_ratio: 0.10
+  dedup_dhash_max_hamming: 6
+  splits:
+    train: 0.80
+    val: 0.10
+    test: 0.10
+  random_seed: 42
+
+sources:
+  open_images_v6_v7:
+    name: "Google Open Images V6/V7 (Tractor /m/013xlm + Land vehicle /m/01prls bboxes)"
+    url: "https://storage.googleapis.com/openimages/web/index.html"
+    annotations_license: "CC BY 4.0"
+    images_license: "CC BY 2.0 (individual Flickr photo attribution preserved in manifest.json)"
+    notes: >
+      Human-verified positive Tractor (/m/013xlm) images filtered to exclude images with
+      competing vehicle boxes (Car, Bus, Van, Motorcycle, Bicycle, Truck, Boat, Airplane, Train,
+      Taxi, Ambulance, Limousine) so that non-group Land vehicle (/m/01prls) boxes correspond
+      cleanly to tractors. Depictions (drawings/toys) and group-of boxes are excluded.
+      Hard negatives are sampled from Open Images non-tractor outdoor/vehicle scenes.
+
+  lvis_v1:
+    name: "LVIS v1.0 (tractor_(farm_equipment)) on COCO 2017 images"
+    url: "https://www.lvisdataset.org/"
+    annotations_license: "CC BY 4.0"
+    images_license: "CC BY 4.0 (COCO 2017)"
+    notes: >
+      Direct tractor_(farm_equipment) bounding boxes (category_id 1111, synset tractor.n.01)
+      from LVIS v1 train (61 images) and val (11 images).
+
+  optional_roboflow_candidates:
+    - name: "Tractor (v4) by Object Detection"
+      url: "https://universe.roboflow.com/object-detection-1ocqw/tractor-gl1ke/dataset/4"
+      images: 2000
+      license: "MIT"
+      requires_api_key: true
+    - name: "Tratores (v1) by Trator"
+      url: "https://universe.roboflow.com/trator/tratores/dataset/1"
+      images: 1592
+      license: "CC BY 4.0"
+      requires_api_key: true

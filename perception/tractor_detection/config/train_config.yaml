@@ -1,0 +1,56 @@
+# AgroADAS Tractor Detector — Reproducible Training & Augmentation Configuration
+model:
+  architecture: "yolo11n"
+  initial_weights: "yolo11n.pt"
+  imgsz: 640
+  num_classes: 1
+  class_names:
+    0: tractor
+  license_note: "Ultralytics YOLO11 is AGPL-3.0 (commercial distribution requires Ultralytics enterprise license or non-AGPL replacement)."
+
+training:
+  seed: 42
+  deterministic: true
+  epochs: 80
+  patience: 20
+  batch: 32
+  workers: 8
+  optimizer: "AdamW"
+  lr0: 0.002
+  lrf: 0.01
+  momentum: 0.937
+  weight_decay: 0.0005
+  warmup_epochs: 3.0
+  cos_lr: true
+  close_mosaic: 10
+  amp: true
+  device: "0"
+
+# Data augmentation (applied to train split ONLY; val and test remain unaugmented)
+augmentations:
+  # Ultralytics built-in photometric + geometric transforms (bboxes transformed consistently)
+  hsv_h: 0.015        # mild hue shift
+  hsv_s: 0.6          # saturation variation (sunlight / overcast / screen capture)
+  hsv_v: 0.4          # brightness / exposure variation
+  degrees: 8.0        # moderate camera roll/tilt (+/- 8 deg; avoids upside-down tractors)
+  translate: 0.12     # translation (+/- 12%)
+  scale: 0.5          # moderate scale variation (near vs distant tractors)
+  shear: 2.0          # mild shear
+  perspective: 0.0005 # moderate perspective distortion (phone angle / printed photo tilt)
+  flipud: 0.0         # disabled: tractors are never upside-down in normal operation
+  fliplr: 0.5         # horizontal flip (left/right profile symmetry)
+  mosaic: 0.8         # mosaic disabled in final 10 epochs (close_mosaic)
+  mixup: 0.05         # light mixup
+  erasing: 0.15       # random erasing (simulates partial occlusion by crops/posts)
+  # Albumentations transforms applied automatically by Ultralytics when albumentations is installed
+  # (Blur, MedianBlur, ToGray, CLAHE — adds blur, noise, and contrast degradation)
+  albumentations_enabled: true
+
+export:
+  format: "onnx"
+  opset: 12
+  imgsz: 640
+  dynamic: false
+  simplify: false
+  android_asset_path: "android/app/src/main/assets/models/tractor_detector.onnx"
+  rollback_pt_path: "models/tractor/best.pt"
