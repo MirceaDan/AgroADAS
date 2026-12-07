@@ -1,0 +1,7 @@
+filename,category,has_tractor,source_image,distance_m,angle_deg,lighting,device_orientation,notes
+printed_close_01.jpg,printed_close,1,oi_test_835f2b52804f193a.jpg,0.5,0,indoor_bright,portrait,A4 color print on matte paper
+printed_angled_01.jpg,printed_angled,1,oi_test_8b995c1d8bd75bc0.jpg,1.0,35,indoor_bright,portrait,Oblique 35 deg view
+screen_close_01.jpg,screen_close,1,lvis_train_000000095611.jpg,0.6,0,indoor_normal,portrait,Displayed fullscreen on monitor
+screen_far_dim_01.jpg,screen_far_dim,1,lvis_train_000000368293.jpg,1.5,20,indoor_dim,landscape,Dim room distant screen
+negative_indoor_01.jpg,negative_indoor,0,none,1.0,0,indoor_normal,portrait,Empty desk and monitor
+outdoor_real_01.jpg,outdoor_real,1,field_capture,15.0,0,daylight,portrait,Real tractor outdoors (replace when captured)
