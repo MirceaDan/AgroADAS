@@ -1,0 +1,131 @@
+{
+  "onnx_path": "android/app/src/main/assets/models/tractor_detector.onnx",
+  "onnx_bytes": 10564486,
+  "opset": 12,
+  "input_name": "images",
+  "input_shape": [
+    1,
+    3,
+    640,
+    640
+  ],
+  "output_name": "output0",
+  "output_shape": [
+    1,
+    5,
+    8400
+  ],
+  "raw_tensor_max_abs_diff": 0.000274658203125,
+  "raw_tensor_mean_abs_diff": 1.0115081749972887e-05,
+  "cpu_ort_median_ms": 31.81,
+  "image_comparisons": [
+    {
+      "image": "lvis_train_000000032060.jpg",
+      "pt_count": 2,
+      "ort_count": 4,
+      "pt_top_conf": 0.719,
+      "ort_top_conf": 0.6898,
+      "top_conf_diff": 0.0291,
+      "top_box_iou": 0.8665
+    },
+    {
+      "image": "lvis_train_000000095611.jpg",
+      "pt_count": 1,
+      "ort_count": 1,
+      "pt_top_conf": 0.8749,
+      "ort_top_conf": 0.874,
+      "top_conf_diff": 0.0009,
+      "top_box_iou": 0.9941
+    },
+    {
+      "image": "lvis_train_000000146202.jpg",
+      "pt_count": 1,
+      "ort_count": 1,
+      "pt_top_conf": 0.4473,
+      "ort_top_conf": 0.4556,
+      "top_conf_diff": 0.0083,
+      "top_box_iou": 0.4752
+    },
+    {
+      "image": "lvis_train_000000163933.jpg",
+      "pt_count": 2,
+      "ort_count": 2,
+      "pt_top_conf": 0.462,
+      "ort_top_conf": 0.4577,
+      "top_conf_diff": 0.0043,
+      "top_box_iou": 0.9973
+    },
+    {
+      "image": "lvis_train_000000289782.jpg",
+      "pt_count": 1,
+      "ort_count": 1,
+      "pt_top_conf": 0.3712,
+      "ort_top_conf": 0.3726,
+      "top_conf_diff": 0.0015,
+      "top_box_iou": 0.9864
+    },
+    {
+      "image": "lvis_train_000000368293.jpg",
+      "pt_count": 1,
+      "ort_count": 1,
+      "pt_top_conf": 0.8577,
+      "ort_top_conf": 0.8637,
+      "top_conf_diff": 0.006,
+      "top_box_iou": 0.9328
+    },
+    {
+      "image": "lvis_train_000000395425.jpg",
+      "pt_count": 3,
+      "ort_count": 3,
+      "pt_top_conf": 0.8421,
+      "ort_top_conf": 0.8394,
+      "top_conf_diff": 0.0027,
+      "top_box_iou": 0.9435
+    },
+    {
+      "image": "lvis_train_000000413182.jpg",
+      "pt_count": 1,
+      "ort_count": 0,
+      "pt_top_conf": 0.252,
+      "ort_top_conf": null,
+      "top_conf_diff": null,
+      "top_box_iou": null
+    },
+    {
+      "image": "lvis_train_000000438077.jpg",
+      "pt_count": 1,
+      "ort_count": 1,
+      "pt_top_conf": 0.6601,
+      "ort_top_conf": 0.6537,
+      "top_conf_diff": 0.0063,
+      "top_box_iou": 0.9292
+    },
+    {
+      "image": "lvis_train_000000522175.jpg",
+      "pt_count": 2,
+      "ort_count": 2,
+      "pt_top_conf": 0.4901,
+      "ort_top_conf": 0.4226,
+      "top_conf_diff": 0.0674,
+      "top_box_iou": 0.0
+    },
+    {
+      "image": "lvis_val_000000219544.jpg",
+      "pt_count": 2,
+      "ort_count": 2,
+      "pt_top_conf": 0.7706,
+      "ort_top_conf": 0.7632,
+      "top_conf_diff": 0.0074,
+      "top_box_iou": 0.9472
+    },
+    {
+      "image": "oi_neg_test_0019ac4eb659f57e.jpg",
+      "pt_count": 0,
+      "ort_count": 0,
+      "pt_top_conf": null,
+      "ort_top_conf": null,
+      "top_conf_diff": null,
+      "top_box_iou": null
+    }
+  ]
+}

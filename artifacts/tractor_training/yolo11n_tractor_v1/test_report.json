@@ -1,0 +1,420 @@
+{
+  "new_model_ultralytics_test": {
+    "precision": 0.7395,
+    "recall": 0.5388,
+    "map50": 0.648,
+    "map50_95": 0.3548,
+    "speed_ms": {
+      "preprocess": 0.086,
+      "inference": 1.244,
+      "loss": 0.0,
+      "postprocess": 4.531
+    }
+  },
+  "new_model_detailed_test": {
+    "weights": "artifacts/tractor_training/yolo11n_tractor_v1/weights/best.pt",
+    "weights_bytes": 5475162,
+    "tractor_class_id": 0,
+    "test_images": 108,
+    "negative_images": 20,
+    "negative_fp_rate": 0.25,
+    "conf_threshold": 0.25,
+    "iou_threshold": 0.5,
+    "tp": 88,
+    "fp": 54,
+    "fn": 49,
+    "precision": 0.6197,
+    "recall": 0.6423,
+    "f1": 0.6308,
+    "size_stratified_recall": {
+      "medium (4-25%)": {
+        "gt": 54,
+        "tp": 36,
+        "fn": 18,
+        "recall": 0.6667
+      },
+      "small (<4%)": {
+        "gt": 39,
+        "tp": 14,
+        "fn": 25,
+        "recall": 0.359
+      },
+      "large (>=25%)": {
+        "gt": 44,
+        "tp": 38,
+        "fn": 6,
+        "recall": 0.8636
+      }
+    },
+    "median_latency_ms": 6.09,
+    "representative_tp": [
+      {
+        "image": "lvis_train_000000032060.jpg",
+        "conf": 0.719,
+        "iou": 0.841
+      },
+      {
+        "image": "lvis_train_000000095611.jpg",
+        "conf": 0.875,
+        "iou": 0.884
+      },
+      {
+        "image": "lvis_train_000000163933.jpg",
+        "conf": 0.436,
+        "iou": 0.888
+      },
+      {
+        "image": "lvis_train_000000289782.jpg",
+        "conf": 0.371,
+        "iou": 0.9
+      },
+      {
+        "image": "lvis_train_000000368293.jpg",
+        "conf": 0.858,
+        "iou": 0.805
+      },
+      {
+        "image": "lvis_train_000000395425.jpg",
+        "conf": 0.842,
+        "iou": 0.856
+      },
+      {
+        "image": "lvis_train_000000395425.jpg",
+        "conf": 0.512,
+        "iou": 0.511
+      },
+      {
+        "image": "lvis_train_000000395425.jpg",
+        "conf": 0.324,
+        "iou": 0.557
+      },
+      {
+        "image": "lvis_train_000000522175.jpg",
+        "conf": 0.429,
+        "iou": 0.913
+      },
+      {
+        "image": "oi_test_835f2b52804f193a.jpg",
+        "conf": 0.829,
+        "iou": 0.839
+      }
+    ],
+    "representative_fp": [
+      {
+        "image": "lvis_train_000000032060.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.581,
+        "best_iou": 0.456
+      },
+      {
+        "image": "lvis_train_000000146202.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.447,
+        "best_iou": 0.42
+      },
+      {
+        "image": "lvis_train_000000146202.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.334,
+        "best_iou": 0.097
+      },
+      {
+        "image": "lvis_train_000000163933.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.462,
+        "best_iou": 0.0
+      },
+      {
+        "image": "lvis_train_000000395425.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.305,
+        "best_iou": 0.0
+      },
+      {
+        "image": "lvis_train_000000413182.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.253,
+        "best_iou": 0.0
+      },
+      {
+        "image": "lvis_train_000000438077.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.66,
+        "best_iou": 0.164
+      },
+      {
+        "image": "lvis_train_000000522175.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.49,
+        "best_iou": 0.0
+      },
+      {
+        "image": "lvis_val_000000219544.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.771,
+        "best_iou": 0.0
+      },
+      {
+        "image": "lvis_val_000000219544.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.51,
+        "best_iou": 0.0
+      }
+    ],
+    "representative_fn": [
+      {
+        "image": "lvis_train_000000032060.jpg",
+        "area_bucket": "medium (4-25%)",
+        "area_norm": 0.0523
+      },
+      {
+        "image": "lvis_train_000000032060.jpg",
+        "area_bucket": "small (<4%)",
+        "area_norm": 0.0394
+      },
+      {
+        "image": "lvis_train_000000032060.jpg",
+        "area_bucket": "small (<4%)",
+        "area_norm": 0.0081
+      },
+      {
+        "image": "lvis_train_000000032060.jpg",
+        "area_bucket": "small (<4%)",
+        "area_norm": 0.0024
+      },
+      {
+        "image": "lvis_train_000000095611.jpg",
+        "area_bucket": "small (<4%)",
+        "area_norm": 0.0039
+      },
+      {
+        "image": "lvis_train_000000095611.jpg",
+        "area_bucket": "small (<4%)",
+        "area_norm": 0.0015
+      },
+      {
+        "image": "lvis_train_000000146202.jpg",
+        "area_bucket": "medium (4-25%)",
+        "area_norm": 0.0548
+      },
+      {
+        "image": "lvis_train_000000413182.jpg",
+        "area_bucket": "small (<4%)",
+        "area_norm": 0.011
+      },
+      {
+        "image": "lvis_train_000000438077.jpg",
+        "area_bucket": "medium (4-25%)",
+        "area_norm": 0.1544
+      },
+      {
+        "image": "lvis_val_000000219544.jpg",
+        "area_bucket": "medium (4-25%)",
+        "area_norm": 0.0438
+      }
+    ]
+  },
+  "baseline_model_detailed_test": {
+    "weights": "models/tractor/best.pt",
+    "weights_bytes": 5476058,
+    "tractor_class_id": 1,
+    "test_images": 108,
+    "negative_images": 20,
+    "negative_fp_rate": 0.85,
+    "conf_threshold": 0.25,
+    "iou_threshold": 0.5,
+    "tp": 50,
+    "fp": 84,
+    "fn": 87,
+    "precision": 0.3731,
+    "recall": 0.365,
+    "f1": 0.369,
+    "size_stratified_recall": {
+      "medium (4-25%)": {
+        "gt": 54,
+        "tp": 11,
+        "fn": 43,
+        "recall": 0.2037
+      },
+      "small (<4%)": {
+        "gt": 39,
+        "tp": 2,
+        "fn": 37,
+        "recall": 0.0513
+      },
+      "large (>=25%)": {
+        "gt": 44,
+        "tp": 37,
+        "fn": 7,
+        "recall": 0.8409
+      }
+    },
+    "median_latency_ms": 6.91,
+    "representative_tp": [
+      {
+        "image": "lvis_train_000000368293.jpg",
+        "conf": 0.865,
+        "iou": 0.943
+      },
+      {
+        "image": "lvis_train_000000522175.jpg",
+        "conf": 0.873,
+        "iou": 0.598
+      },
+      {
+        "image": "oi_test_835f2b52804f193a.jpg",
+        "conf": 0.898,
+        "iou": 0.97
+      },
+      {
+        "image": "oi_test_8b995c1d8bd75bc0.jpg",
+        "conf": 0.758,
+        "iou": 0.956
+      },
+      {
+        "image": "oi_train_039b3906eefdc336.jpg",
+        "conf": 0.862,
+        "iou": 0.661
+      },
+      {
+        "image": "oi_train_0e0011113a0af265.jpg",
+        "conf": 0.91,
+        "iou": 0.848
+      },
+      {
+        "image": "oi_train_141800bf0a6343f8.jpg",
+        "conf": 0.848,
+        "iou": 0.884
+      },
+      {
+        "image": "oi_train_1fc838c57d871241.jpg",
+        "conf": 0.891,
+        "iou": 0.941
+      },
+      {
+        "image": "oi_train_26646e95f2adc80d.jpg",
+        "conf": 0.777,
+        "iou": 0.673
+      },
+      {
+        "image": "oi_train_3118cb53e5af8687.jpg",
+        "conf": 0.9,
+        "iou": 0.652
+      }
+    ],
+    "representative_fp": [
+      {
+        "image": "lvis_train_000000032060.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.85,
+        "best_iou": 0.214
+      },
+      {
+        "image": "lvis_train_000000032060.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.773,
+        "best_iou": 0.245
+      },
+      {
+        "image": "lvis_train_000000095611.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.739,
+        "best_iou": 0.0
+      },
+      {
+        "image": "lvis_train_000000146202.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.844,
+        "best_iou": 0.362
+      },
+      {
+        "image": "lvis_train_000000146202.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.275,
+        "best_iou": 0.0
+      },
+      {
+        "image": "lvis_train_000000289782.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.84,
+        "best_iou": 0.031
+      },
+      {
+        "image": "lvis_train_000000289782.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.508,
+        "best_iou": 0.023
+      },
+      {
+        "image": "lvis_train_000000395425.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.814,
+        "best_iou": 0.266
+      },
+      {
+        "image": "lvis_train_000000413182.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.858,
+        "best_iou": 0.037
+      },
+      {
+        "image": "lvis_train_000000413182.jpg",
+        "type": "localization_or_extra_fp",
+        "conf": 0.741,
+        "best_iou": 0.0
+      }
+    ],
+    "representative_fn": [
+      {
+        "image": "lvis_train_000000032060.jpg",
+        "area_bucket": "medium (4-25%)",
+        "area_norm": 0.1523
+      },
+      {
+        "image": "lvis_train_000000032060.jpg",
+        "area_bucket": "medium (4-25%)",
+        "area_norm": 0.0523
+      },
+      {
+        "image": "lvis_train_000000032060.jpg",
+        "area_bucket": "small (<4%)",
+        "area_norm": 0.0394
+      },
+      {
+        "image": "lvis_train_000000032060.jpg",
+        "area_bucket": "small (<4%)",
+        "area_norm": 0.0081
+      },
+      {
+        "image": "lvis_train_000000032060.jpg",
+        "area_bucket": "small (<4%)",
+        "area_norm": 0.0024
+      },
+      {
+        "image": "lvis_train_000000095611.jpg",
+        "area_bucket": "small (<4%)",
+        "area_norm": 0.0096
+      },
+      {
+        "image": "lvis_train_000000095611.jpg",
+        "area_bucket": "small (<4%)",
+        "area_norm": 0.0039
+      },
+      {
+        "image": "lvis_train_000000095611.jpg",
+        "area_bucket": "small (<4%)",
+        "area_norm": 0.0015
+      },
+      {
+        "image": "lvis_train_000000146202.jpg",
+        "area_bucket": "medium (4-25%)",
+        "area_norm": 0.0548
+      },
+      {
+        "image": "lvis_train_000000163933.jpg",
+        "area_bucket": "small (<4%)",
+        "area_norm": 0.0098
+      }
+    ]
+  }
+}
