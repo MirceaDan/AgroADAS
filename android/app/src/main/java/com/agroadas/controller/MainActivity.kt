@@ -12,7 +12,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.SystemClock
-import com.agroadas.controller.visualinit.InitialPositionValidity
+import com.agroadas.controller.visualinit.TractorMarkerResolver
 import com.agroadas.controller.visualinit.VisualInitActivity
 import com.agroadas.controller.visualinit.VisualInitHandoff
 import com.agroadas.controller.visualinit.VisualInitSession
@@ -122,6 +122,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private var trajectoryPolyline: Polyline? = null
     private var robotMarker: Marker? = null
     private var visualInitMarker: Marker? = null
+    private var visualInitMarkerStaleState: Boolean? = null
     private val visualInitSession = VisualInitSession()
     private lateinit var tvVisualInitStatus: TextView
     private var lastUserLocation: GeoPoint? = null
@@ -838,7 +839,7 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
     private fun refreshMapUi() {
         tvMapStatusBanner.text = mapControllerState.statusBanner
         tvMapGpsLegend.text =
-            "${mapControllerState.gpsAccuracyLabel()} | Area: Yellow/Green | Route: Blue | Trajectory: Bright Green"
+            "${mapControllerState.gpsAccuracyLabel()} | Area: Yellow/Green | Route: Blue | Tractor (visual): Violet/Orange"
 
         when {
             mapControllerState.shouldShowEnableLocationAction() -> {
@@ -954,41 +955,46 @@ class MainActivity : AppCompatActivity(), OnMapReadyCallback {
 
     /** Separate marker for the one-shot visual initial position; never the robot's telemetry pose. */
     private fun renderVisualInitMarker(gMap: GoogleMap, t: TelemetrySnapshot) {
-        val c = visualInitSession.confirmed
-        if (c == null) {
+        val state = TractorMarkerResolver.resolve(visualInitSession, SystemClock.elapsedRealtime(), t)
+        if (!state.visible || state.latitudeDeg == null || state.longitudeDeg == null) {
             visualInitMarker?.remove()
             visualInitMarker = null
+            visualInitMarkerStaleState = null
             return
         }
-        val validity = visualInitSession.validity(SystemClock.elapsedRealtime(), t)
-        val stale = validity == InitialPositionValidity.POTENTIALLY_STALE
-        val pos = LatLng(c.latitudeDeg, c.longitudeDeg)
-        val title = if (stale) "Visual initial position (POTENTIALLY STALE)" else "Visual initial position (experimental, user-confirmed)"
-        val snippet = "Camera ground-contact estimate; not a tracked robot pose"
-        val hue = if (stale) BitmapDescriptorFactory.HUE_ORANGE else BitmapDescriptorFactory.HUE_VIOLET
+        val pos = LatLng(state.latitudeDeg, state.longitudeDeg)
+        val hue = if (state.stale) BitmapDescriptorFactory.HUE_ORANGE else BitmapDescriptorFactory.HUE_VIOLET
         val m = visualInitMarker
         if (m == null) {
             visualInitMarker = gMap.addMarker(
-                MarkerOptions().position(pos).title(title).snippet(snippet).icon(BitmapDescriptorFactory.defaultMarker(hue))
+                MarkerOptions()
+                    .position(pos)
+                    .title(state.title)
+                    .snippet(state.snippet)
+                    .icon(BitmapDescriptorFactory.defaultMarker(hue))
             )
+            visualInitMarkerStaleState = state.stale
         } else {
-            m.position = pos
-            m.title = title
-            m.snippet = snippet
-            m.setIcon(BitmapDescriptorFactory.defaultMarker(hue))
+            if (m.position != pos) m.position = pos
+            if (m.title != state.title) m.title = state.title
+            if (m.snippet != state.snippet) m.snippet = state.snippet
+            if (visualInitMarkerStaleState != state.stale) {
+                m.setIcon(BitmapDescriptorFactory.defaultMarker(hue))
+                visualInitMarkerStaleState = state.stale
+            }
         }
     }
 
     private fun refreshVisualInitUi(t: TelemetrySnapshot) {
         if (!::tvVisualInitStatus.isInitialized) return
+        val state = TractorMarkerResolver.resolve(visualInitSession, SystemClock.elapsedRealtime(), t)
         val c = visualInitSession.confirmed
-        tvVisualInitStatus.text = if (c == null) {
-            "Visual init: none (does not affect robot pose or autonomous start)"
+        tvVisualInitStatus.text = if (!state.visible || c == null) {
+            "Tractor visual pos: ${state.statusLabel} (does not affect robot pose or autonomous start)"
         } else {
-            val v = visualInitSession.validity(SystemClock.elapsedRealtime(), t)
             String.format(
-                Locale.US, "Visual init: %s — %.6f, %.6f (range %.1f m, GPS ±%.1f m). Not used for autonomous start.",
-                v.label, c.latitudeDeg, c.longitudeDeg, c.result.rangeM ?: 0.0, c.result.gpsAccuracyM ?: 0.0
+                Locale.US, "Tractor visual pos: %s — %.6f, %.6f (range %.1f m, GPS ±%.1f m). Not used for autonomous start.",
+                state.statusLabel, c.latitudeDeg, c.longitudeDeg, c.result.rangeM ?: 0.0, c.result.gpsAccuracyM ?: 0.0
             )
         }
     }

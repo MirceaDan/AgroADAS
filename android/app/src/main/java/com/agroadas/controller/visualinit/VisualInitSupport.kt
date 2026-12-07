@@ -263,3 +263,49 @@ class VisualInitSession(private val maxAgeMs: Long = 5 * 60_000L, private val mo
         return InitialPositionValidity.CONFIRMED_INITIAL
     }
 }
+
+/**
+ * Pure presentation state for the map's experimental visual-init tractor marker,
+ * kept completely independent from phone GPS location and robot telemetry markers.
+ */
+data class TractorMarkerState(
+    val visible: Boolean,
+    val latitudeDeg: Double? = null,
+    val longitudeDeg: Double? = null,
+    val stale: Boolean = false,
+    val statusLabel: String,
+    val title: String? = null,
+    val snippet: String? = null
+)
+
+object TractorMarkerResolver {
+    fun resolve(
+        session: VisualInitSession,
+        nowMs: Long,
+        telemetry: TelemetrySnapshot?
+    ): TractorMarkerState {
+        val c = session.confirmed ?: return TractorMarkerState(
+            visible = false,
+            statusLabel = "UNAVAILABLE"
+        )
+        val validity = session.validity(nowMs, telemetry)
+        val stale = validity == InitialPositionValidity.POTENTIALLY_STALE
+        return TractorMarkerState(
+            visible = true,
+            latitudeDeg = c.latitudeDeg,
+            longitudeDeg = c.longitudeDeg,
+            stale = stale,
+            statusLabel = if (stale) "STALE" else "ESTIMATED (USER-CONFIRMED)",
+            title = if (stale) {
+                "Tractor visual estimate (POTENTIALLY STALE)"
+            } else {
+                "Tractor visual estimate (experimental, user-confirmed)"
+            },
+            snippet = if (stale) {
+                "Stale camera estimate — tractor may have moved; not a verified pose"
+            } else {
+                "Camera ground-contact estimate; not a tracked robot pose"
+            }
+        )
+    }
+}
