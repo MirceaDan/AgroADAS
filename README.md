@@ -18,15 +18,14 @@ AgroADAS is an autonomous agricultural / garden tractor software stack combining
 
 ### 2. Google Maps SDK Satellite View & Work-Area Selection (Android)
 - Integrates the official **Google Maps SDK for Android** (`com.google.android.gms:play-services-maps:18.2.0`) and **Fused Location Provider** (`play-services-location:21.3.0`).
-- Supports switching between **Satellite** (default) and **Standard** map layers, native pinch-to-zoom/panning, and recentering on phone GPS.
+- Uses **Google Maps Satellite** (`MAP_TYPE_HYBRID`) exclusively, with native pinch-to-zoom, panning, and recentering on phone GPS.
 - Requests runtime location permission (`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`), displays live GPS accuracy (warning when > 15 m), and handles denied permissions gracefully.
-- **Simplified Work-Area Drawing & Persistence Workflow**:
+- **Simplified Single-Work-Area Workflow** (no Confirm, Save, or Clear buttons):
   1. Open the **Map** section and grant location permission (or pan manually if denied).
-  2. Switch between **Satellite** (default) and **Standard** view and navigate to the target garden or field.
-  3. Tap **Select Area** to enter drawing mode (prevents accidental map panning while drawing) and trace or tap the boundary; screen touch points are projected to WGS84 `GeoPoint` coordinates via `GoogleMap.projection.fromScreenLocation(...)`.
-  4. Live polygon rendering, validation (rejecting degenerate and self-intersecting polygons), and geodesic area in **m²** or **hectares** (`GeoAreaCalculator`).
-  5. Tap **Clear** to cancel the current draft and redraw from scratch (cancelling a draft never deletes an existing saved work area; clearing a saved area requires explicit confirmation).
-  6. Press **Start** directly to validate, persist (`filesDir/agroadas/work_area.json`, schema v2), transform into the local metric planning frame, and launch the simulation or preflight-gated coverage workflow — no separate Confirm step is required.
+  2. Tap **Select Area** to reset any previous selection and begin drawing on the Satellite map.
+  3. Tap the map to place polygon vertices (pan and pinch-to-zoom remain active); the polygon overlay, validation state, and geodesic area in **m²** or **hectares** (`GeoAreaCalculator`) update live.
+  4. As soon as 3+ distinct non-intersecting vertices with valid area are placed, that polygon is the sole active work area. Tapping **Select Area** again at any time wipes the previous selection and starts fresh.
+  5. Press **Start** to validate the active work area, transform it into the local metric planning frame, and launch the simulation or preflight-gated coverage workflow.
 - **Offline / Missing-Key Resilience**: If no Google Maps API key is configured, Play Services is unavailable, or map tiles fail to load, the app displays actionable diagnostics while keeping local TCP robot control and safety controls operational.
 
 #### Google Maps API & Google Cloud Setup
