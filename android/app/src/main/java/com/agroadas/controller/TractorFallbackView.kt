@@ -26,6 +26,14 @@ class TractorFallbackView @JvmOverloads constructor(
             invalidate()
         }
 
+    var christmasThemeEnabled: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
     private val bodyGreen = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(43, 74, 56) }
     private val charcoal = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(32, 37, 42) }
     private val tirePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(22, 24, 27) }
@@ -39,6 +47,9 @@ class TractorFallbackView @JvmOverloads constructor(
         textSize = 26f
         textAlign = Paint.Align.CENTER
     }
+    private val snowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(95, 224, 240, 255) }
+    private val bulbPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bulbRgb = FloatArray(3)
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -52,6 +63,14 @@ class TractorFallbackView @JvmOverloads constructor(
         val cx = w * 0.5f
         val cy = h * 0.54f
         val s = minOf(w, h) * 0.36f
+
+        if (christmasThemeEnabled) {
+            for (i in 0 until 24) {
+                val sx = (((i * 0.61803398875) % 1.0) * w).toFloat()
+                val sy = ((((i + 5) * 0.38196601125) % 1.0) * h).toFloat()
+                canvas.drawCircle(sx, sy, 2.5f + (i % 3), snowPaint)
+            }
+        }
 
         // Ground shadow
         canvas.drawOval(RectF(cx - s * 1.15f, cy + s * 0.38f, cx + s * 1.15f, cy + s * 0.62f), shadowPaint)
@@ -89,6 +108,28 @@ class TractorFallbackView @JvmOverloads constructor(
         canvas.drawCircle(cx - s * 0.44f, cy + s * 0.28f, s * 0.11f, hubPaint)
         canvas.drawCircle(cx + s * 0.42f, cy + s * 0.22f, s * 0.30f, tirePaint)
         canvas.drawCircle(cx + s * 0.42f, cy + s * 0.22f, s * 0.16f, hubPaint)
+
+        if (christmasThemeEnabled) {
+            val bulbCoords = arrayOf(
+                floatArrayOf(cx - s * 0.52f, cy - s * 0.44f),
+                floatArrayOf(cx - s * 0.30f, cy - s * 0.44f),
+                floatArrayOf(cx - s * 0.08f, cy - s * 0.44f),
+                floatArrayOf(cx + s * 0.14f, cy - s * 0.44f),
+                floatArrayOf(cx + s * 0.34f, cy - s * 0.40f),
+                floatArrayOf(cx + s * 0.56f, cy - s * 0.29f),
+                floatArrayOf(cx + s * 0.76f, cy - s * 0.17f)
+            )
+            val bulbR = (s * 0.036f).coerceAtLeast(4f)
+            for (i in bulbCoords.indices) {
+                SeasonalTheme.evaluateBulbColor(i, 0f, bulbRgb)
+                bulbPaint.color = Color.rgb(
+                    (bulbRgb[0] * 255f).toInt(),
+                    (bulbRgb[1] * 255f).toInt(),
+                    (bulbRgb[2] * 255f).toInt()
+                )
+                canvas.drawCircle(bulbCoords[i][0], bulbCoords[i][1], bulbR, bulbPaint)
+            }
+        }
 
         canvas.drawText(statusNote, cx, h - 22f, notePaint)
     }

@@ -6,6 +6,7 @@ import android.opengl.GLSurfaceView
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.widget.FrameLayout
+import java.time.LocalDate
 
 /**
  * Interactive 3D AgroADAS tractor viewport.
@@ -20,6 +21,7 @@ class Tractor3DView @JvmOverloads constructor(
     private var glSurfaceView: GLSurfaceView? = null
     private var renderer: Tractor3DRenderer? = null
     private var fallbackView: TractorFallbackView? = null
+    private val localDateProvider: () -> LocalDate = { LocalDate.now() }
 
     private var lastTouchX = 0f
     private var lastTouchY = 0f
@@ -51,9 +53,11 @@ class Tractor3DView @JvmOverloads constructor(
         when (loadResult) {
             is GlbLoadResult.Failure -> activateFallback(loadResult.reason)
             is GlbLoadResult.Success -> {
-                val r = Tractor3DRenderer(loadResult.model) { err ->
-                    post { activateFallback(err) }
-                }
+                val r = Tractor3DRenderer(
+                    model = loadResult.model,
+                    onRenderError = { err -> post { activateFallback(err) } },
+                    localDateProvider = localDateProvider
+                )
                 val glView = GLSurfaceView(context).apply {
                     setEGLContextClientVersion(2)
                     setRenderer(r)
@@ -77,6 +81,7 @@ class Tractor3DView @JvmOverloads constructor(
         renderer = null
         val fb = TractorFallbackView(context).apply {
             statusNote = "2D Preview ($reason)"
+            christmasThemeEnabled = SeasonalTheme.isChristmasSeason(localDateProvider())
         }
         fallbackView = fb
         removeAllViews()
@@ -88,7 +93,13 @@ class Tractor3DView @JvmOverloads constructor(
         renderer?.missionActive = missionActive
     }
 
+    fun refreshSeasonalTheme() {
+        renderer?.refreshSeasonalTheme()
+        fallbackView?.christmasThemeEnabled = SeasonalTheme.isChristmasSeason(localDateProvider())
+    }
+
     fun onHostResume() {
+        refreshSeasonalTheme()
         glSurfaceView?.onResume()
     }
 

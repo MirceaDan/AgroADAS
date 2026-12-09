@@ -488,4 +488,70 @@ class VisualGeolocatorTest {
         assertTrue(ready.canConfirm)
         assertNull(ready.blockingReason)
     }
+
+    @Test
+    fun tractorMarkerIsIndependentFromPhoneLocationAndHandlesInvalidStaleAndRepeatedUpdates() {
+        val phoneLat = lat0
+        val phoneLon = lon0
+        val session = VisualInitSession(maxAgeMs = 60_000L, motionThresholdM = 0.5)
+        val idleTelemetry = telemetry(state = "IDLE", x = 0.5f, y = 0.5f)
+
+        // Initially unavailable -> no tractor marker shown
+        val initial = TractorMarkerResolver.resolve(session, nowMs = 1_000L, telemetry = idleTelemetry)
+        assertFalse(initial.visible)
+        assertNull(initial.latitudeDeg)
+        assertNull(initial.longitudeDeg)
+        assertEquals("UNAVAILABLE", initial.statusLabel)
+
+        // Detection without valid localization (e.g., missing GPS / horizon ray) must not create a marker
+        val detNoGps = geolocator.estimate(inputs(loc = null))
+        assertNotNull(detNoGps.detection)
+        assertFalse(detNoGps.confirmable)
+        assertFalse(session.confirm(detNoGps, nowMs = 1_500L, telemetry = idleTelemetry))
+        assertFalse(TractorMarkerResolver.resolve(session, nowMs = 1_500L, telemetry = idleTelemetry).visible)
+
+        val detNoRange = geolocator.estimate(inputs(rot = worldFromDevice(0.0, 0.0)))
+        assertNotNull(detNoRange.detection)
+        assertFalse(detNoRange.confirmable)
+        assertFalse(session.confirm(detNoRange, nowMs = 1_600L, telemetry = idleTelemetry))
+        assertFalse(TractorMarkerResolver.resolve(session, nowMs = 1_600L, telemetry = idleTelemetry).visible)
+
+        // Valid geographic estimate makes tractor marker visible at a position distinct from phone GPS
+        val firstEst = geolocator.estimate(inputs(rot = worldFromDevice(0.0, 25.0)))
+        assertTrue(firstEst.confirmable)
+        assertTrue(session.confirm(firstEst, nowMs = 2_000L, telemetry = idleTelemetry))
+        val firstMarker = TractorMarkerResolver.resolve(session, nowMs = 2_500L, telemetry = idleTelemetry)
+        assertTrue(firstMarker.visible)
+        assertFalse(firstMarker.stale)
+        assertEquals("ESTIMATED (USER-CONFIRMED)", firstMarker.statusLabel)
+        assertEquals(firstEst.latitudeDeg!!, firstMarker.latitudeDeg!!, 1e-9)
+        assertEquals(firstEst.longitudeDeg!!, firstMarker.longitudeDeg!!, 1e-9)
+        // Phone and tractor have independent positions (tractor is north of phone, not at phone coords)
+        assertTrue(GeoEnu.haversineM(phoneLat, phoneLon, firstMarker.latitudeDeg!!, firstMarker.longitudeDeg!!) > 2.0)
+
+        // Stale estimate (time expired or robot active/moved) is clearly flagged as stale, not current
+        val agedMarker = TractorMarkerResolver.resolve(session, nowMs = 70_000L, telemetry = idleTelemetry)
+        assertTrue(agedMarker.visible)
+        assertTrue(agedMarker.stale)
+        assertEquals("STALE", agedMarker.statusLabel)
+        assertTrue(agedMarker.title!!.contains("STALE"))
+
+        val movedMarker = TractorMarkerResolver.resolve(session, nowMs = 3_000L, telemetry = telemetry(state = "IDLE", x = 2.0f, y = 0.5f))
+        assertTrue(movedMarker.stale)
+        assertEquals("STALE", movedMarker.statusLabel)
+
+        // Repeated valid estimate updates the single tractor marker in-place and clears stale status
+        val secondEst = geolocator.estimate(inputs(rot = worldFromDevice(90.0, 20.0)))
+        assertTrue(secondEst.confirmable)
+        assertTrue(session.confirm(secondEst, nowMs = 75_000L, telemetry = idleTelemetry))
+        val updatedMarker = TractorMarkerResolver.resolve(session, nowMs = 75_500L, telemetry = idleTelemetry)
+        assertTrue(updatedMarker.visible)
+        assertFalse(updatedMarker.stale)
+        assertEquals("ESTIMATED (USER-CONFIRMED)", updatedMarker.statusLabel)
+        assertEquals(secondEst.latitudeDeg!!, updatedMarker.latitudeDeg!!, 1e-9)
+        assertEquals(secondEst.longitudeDeg!!, updatedMarker.longitudeDeg!!, 1e-9)
+        assertTrue(
+            GeoEnu.haversineM(firstMarker.latitudeDeg!!, firstMarker.longitudeDeg!!, updatedMarker.latitudeDeg!!, updatedMarker.longitudeDeg!!) > 1.0
+        )
+    }
 }

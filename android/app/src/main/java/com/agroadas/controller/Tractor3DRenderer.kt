@@ -7,19 +7,23 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.ShortBuffer
+import java.time.LocalDate
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
  * OpenGL ES renderer for the AgroADAS 3D tractor GLB model.
  * Renders PBR-inspired key/rim/ambient studio lighting, a soft ground contact shadow disc,
- * smooth touch orbit rotation, and gentle low-power idle turntable motion.
+ * smooth touch orbit rotation, gentle low-power idle turntable motion, and optional
+ * seasonal Christmas decorations (animated colorful lights + subtle background snow).
  */
 class Tractor3DRenderer(
     private val model: GlbModel,
-    private val onRenderError: (String) -> Unit
+    private val onRenderError: (String) -> Unit,
+    private val localDateProvider: () -> LocalDate = { LocalDate.now() }
 ) : GLSurfaceView.Renderer {
 
     private class GpuPrimitive(
@@ -41,17 +45,36 @@ class Tractor3DRenderer(
     private var uMetallic = 0
     private var uCameraPos = 0
 
+    // Optional background snow shader (compiled once, drawn only during Christmas season)
+    private var snowProgram = 0
+    private var aSnowPos = -1
+    private var aSnowSize = -1
+    private var aSnowAlpha = -1
+
     private val gpuPrimitives = mutableListOf<GpuPrimitive>()
     private var shadowPosBuf: FloatBuffer? = null
     private var shadowNrmBuf: FloatBuffer? = null
     private var shadowIdxBuf: ShortBuffer? = null
     private var shadowIdxCount = 0
 
+    // Shared unit sphere mesh for Christmas light bulbs
+    private var bulbPosBuf: FloatBuffer? = null
+    private var bulbNrmBuf: FloatBuffer? = null
+    private var bulbIdxBuf: ShortBuffer? = null
+    private var bulbIdxCount = 0
+
+    private val snowField = BackgroundSnowField()
+    private val snowVertexData = FloatArray(snowField.count * 4)
+    private var snowVertexBuf: FloatBuffer? = null
+
     private val projectionMatrix = FloatArray(16)
     private val viewMatrix = FloatArray(16)
     private val modelMatrix = FloatArray(16)
     private val vpMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
+    private val bulbModelMatrix = FloatArray(16)
+    private val bulbMvpMatrix = FloatArray(16)
+    private val bulbColorRgb = FloatArray(3)
 
     @Volatile
     var orbitYawDeg: Float = 36f
@@ -63,8 +86,18 @@ class Tractor3DRenderer(
     var stopLatched: Boolean = false
     @Volatile
     var missionActive: Boolean = false
+    @Volatile
+    var christmasThemeEnabled: Boolean = SeasonalTheme.isChristmasSeason(localDateProvider())
 
+    private var startFrameMs = 0L
     private var lastFrameMs = 0L
+    private var lastSeasonCheckMs = 0L
+    private var viewportHeight = 480
+
+    fun refreshSeasonalTheme() {
+        christmasThemeEnabled = SeasonalTheme.isChristmasSeason(localDateProvider())
+        lastSeasonCheckMs = System.currentTimeMillis()
+    }
 
     fun applyTouchDelta(dxPx: Float, dyPx: Float) {
         orbitYawDeg = (orbitYawDeg + dxPx * 0.45f) % 360f
@@ -106,7 +139,20 @@ class Tractor3DRenderer(
                 )
             }
             buildGroundShadowDisc()
-            lastFrameMs = System.currentTimeMillis()
+            buildBulbSphere()
+            snowProgram = buildProgram(SNOW_VERTEX_SHADER, SNOW_FRAGMENT_SHADER)
+            if (snowProgram != 0) {
+                aSnowPos = GLES20.glGetAttribLocation(snowProgram, "aPosition")
+                aSnowSize = GLES20.glGetAttribLocation(snowProgram, "aPointSize")
+                aSnowAlpha = GLES20.glGetAttribLocation(snowProgram, "aAlpha")
+                snowVertexBuf = ByteBuffer.allocateDirect(snowVertexData.size * 4)
+                    .order(ByteOrder.nativeOrder())
+                    .asFloatBuffer()
+            }
+            val now = System.currentTimeMillis()
+            startFrameMs = now
+            lastFrameMs = now
+            refreshSeasonalTheme()
         } catch (e: Exception) {
             onRenderError(e.message ?: "OpenGL initialization error")
         }
@@ -114,7 +160,8 @@ class Tractor3DRenderer(
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         GLES20.glViewport(0, 0, width, height)
-        val aspect = width.toFloat() / height.coerceAtLeast(1).toFloat()
+        viewportHeight = height.coerceAtLeast(1)
+        val aspect = width.toFloat() / viewportHeight.toFloat()
         Matrix.perspectiveM(projectionMatrix, 0, 38f, aspect, 0.1f, 25f)
     }
 
@@ -125,8 +172,18 @@ class Tractor3DRenderer(
         val now = System.currentTimeMillis()
         val dtSec = ((now - lastFrameMs).coerceIn(0L, 100L)) / 1000f
         lastFrameMs = now
+        if (now - lastSeasonCheckMs >= SEASON_RECHECK_INTERVAL_MS) {
+            refreshSeasonalTheme()
+        }
+        val seasonalActive = christmasThemeEnabled
+        val timeSec = (now - startFrameMs) / 1000f
+
         if (!userInteracting) {
             orbitYawDeg = (orbitYawDeg + 9.0f * dtSec) % 360f
+        }
+
+        if (seasonalActive) {
+            drawBackgroundSnow(dtSec, timeSec)
         }
 
         val yawRad = Math.toRadians(orbitYawDeg.toDouble())
@@ -184,6 +241,10 @@ class Tractor3DRenderer(
             GLES20.glDrawElements(GLES20.GL_TRIANGLES, gp.indexCount, GLES20.GL_UNSIGNED_SHORT, gp.idxBuffer)
         }
 
+        if (seasonalActive) {
+            drawChristmasLights(timeSec)
+        }
+
         GLES20.glDisableVertexAttribArray(aPosition)
         GLES20.glDisableVertexAttribArray(aNormal)
     }
@@ -229,6 +290,118 @@ class Tractor3DRenderer(
         GLES20.glDrawElements(GLES20.GL_TRIANGLES, shadowIdxCount, GLES20.GL_UNSIGNED_SHORT, iBuf)
     }
 
+    private fun buildBulbSphere() {
+        val stacks = 6
+        val slices = 10
+        val vertCount = (stacks + 1) * (slices + 1)
+        val pos = FloatArray(vertCount * 3)
+        val nrm = FloatArray(vertCount * 3)
+        val idx = ShortArray(stacks * slices * 6)
+
+        var vi = 0
+        for (st in 0..stacks) {
+            val phi = PI * st / stacks
+            val sinPhi = sin(phi)
+            val cosPhi = cos(phi)
+            for (sl in 0..slices) {
+                val theta = 2.0 * PI * sl / slices
+                val nx = (sinPhi * cos(theta)).toFloat()
+                val ny = cosPhi.toFloat()
+                val nz = (sinPhi * sin(theta)).toFloat()
+                pos[vi] = nx; pos[vi + 1] = ny; pos[vi + 2] = nz
+                nrm[vi] = nx; nrm[vi + 1] = ny; nrm[vi + 2] = nz
+                vi += 3
+            }
+        }
+
+        var ii = 0
+        val stride = slices + 1
+        for (st in 0 until stacks) {
+            for (sl in 0 until slices) {
+                val a = (st * stride + sl).toShort()
+                val b = ((st + 1) * stride + sl).toShort()
+                val c = ((st + 1) * stride + sl + 1).toShort()
+                val d = (st * stride + sl + 1).toShort()
+                idx[ii++] = a; idx[ii++] = c; idx[ii++] = b
+                idx[ii++] = a; idx[ii++] = d; idx[ii++] = c
+            }
+        }
+
+        bulbPosBuf = toFloatBuffer(pos)
+        bulbNrmBuf = toFloatBuffer(nrm)
+        bulbIdxBuf = toShortBuffer(idx)
+        bulbIdxCount = idx.size
+    }
+
+    private fun drawChristmasLights(timeSec: Float) {
+        val pBuf = bulbPosBuf ?: return
+        val nBuf = bulbNrmBuf ?: return
+        val iBuf = bulbIdxBuf ?: return
+
+        GLES20.glVertexAttribPointer(aPosition, 3, GLES20.GL_FLOAT, false, 0, pBuf)
+        GLES20.glVertexAttribPointer(aNormal, 3, GLES20.GL_FLOAT, false, 0, nBuf)
+        GLES20.glUniform1f(uRoughness, 0.15f)
+        GLES20.glUniform1f(uMetallic, 0.05f)
+
+        val bulbs = SeasonalTheme.TRACTOR_LIGHT_BULBS
+        val r = SeasonalTheme.BULB_RADIUS
+        for (i in bulbs.indices) {
+            val b = bulbs[i]
+            SeasonalTheme.evaluateBulbColor(i, timeSec, bulbColorRgb)
+            Matrix.setIdentityM(bulbModelMatrix, 0)
+            Matrix.translateM(bulbModelMatrix, 0, b.x, b.y, b.z)
+            Matrix.scaleM(bulbModelMatrix, 0, r, r, r)
+            Matrix.multiplyMM(bulbMvpMatrix, 0, vpMatrix, 0, bulbModelMatrix, 0)
+
+            GLES20.glUniformMatrix4fv(uMvpMatrix, 1, false, bulbMvpMatrix, 0)
+            GLES20.glUniformMatrix4fv(uModelMatrix, 1, false, bulbModelMatrix, 0)
+            GLES20.glUniform4f(uBaseColor, bulbColorRgb[0], bulbColorRgb[1], bulbColorRgb[2], 1.0f)
+            GLES20.glUniform3f(
+                uEmissive,
+                (bulbColorRgb[0] * 0.92f).coerceAtMost(1f),
+                (bulbColorRgb[1] * 0.92f).coerceAtMost(1f),
+                (bulbColorRgb[2] * 0.92f).coerceAtMost(1f)
+            )
+            GLES20.glDrawElements(GLES20.GL_TRIANGLES, bulbIdxCount, GLES20.GL_UNSIGNED_SHORT, iBuf)
+        }
+    }
+
+    private fun drawBackgroundSnow(dtSec: Float, timeSec: Float) {
+        val buf = snowVertexBuf ?: return
+        if (snowProgram == 0 || aSnowPos < 0 || aSnowSize < 0 || aSnowAlpha < 0) return
+
+        val sizeScale = viewportHeight / 480f
+        snowField.step(dtSec, timeSec, sizeScale, snowVertexData)
+        buf.position(0)
+        buf.put(snowVertexData)
+
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDepthMask(false)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+
+        GLES20.glUseProgram(snowProgram)
+        val strideBytes = 4 * 4
+        buf.position(0)
+        GLES20.glEnableVertexAttribArray(aSnowPos)
+        GLES20.glVertexAttribPointer(aSnowPos, 2, GLES20.GL_FLOAT, false, strideBytes, buf)
+        buf.position(2)
+        GLES20.glEnableVertexAttribArray(aSnowSize)
+        GLES20.glVertexAttribPointer(aSnowSize, 1, GLES20.GL_FLOAT, false, strideBytes, buf)
+        buf.position(3)
+        GLES20.glEnableVertexAttribArray(aSnowAlpha)
+        GLES20.glVertexAttribPointer(aSnowAlpha, 1, GLES20.GL_FLOAT, false, strideBytes, buf)
+
+        GLES20.glDrawArrays(GLES20.GL_POINTS, 0, snowField.count)
+
+        GLES20.glDisableVertexAttribArray(aSnowPos)
+        GLES20.glDisableVertexAttribArray(aSnowSize)
+        GLES20.glDisableVertexAttribArray(aSnowAlpha)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glDepthMask(true)
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+    }
+
     private fun toFloatBuffer(arr: FloatArray): FloatBuffer =
         ByteBuffer.allocateDirect(arr.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
             put(arr)
@@ -272,6 +445,31 @@ class Tractor3DRenderer(
     }
 
     companion object {
+        private const val SEASON_RECHECK_INTERVAL_MS = 30_000L
+
+        private const val SNOW_VERTEX_SHADER = """
+            attribute vec2 aPosition;
+            attribute float aPointSize;
+            attribute float aAlpha;
+            varying float vAlpha;
+            void main() {
+                gl_Position = vec4(aPosition, 0.99, 1.0);
+                gl_PointSize = aPointSize;
+                vAlpha = aAlpha;
+            }
+        """
+
+        private const val SNOW_FRAGMENT_SHADER = """
+            precision mediump float;
+            varying float vAlpha;
+            void main() {
+                float d = length(gl_PointCoord - vec2(0.5));
+                float soft = 1.0 - smoothstep(0.18, 0.5, d);
+                if (soft <= 0.01) discard;
+                gl_FragColor = vec4(0.88, 0.94, 1.0, vAlpha * soft);
+            }
+        """
+
         private const val VERTEX_SHADER = """
             attribute vec3 aPosition;
             attribute vec3 aNormal;
