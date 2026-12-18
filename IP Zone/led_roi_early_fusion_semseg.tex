@@ -1,0 +1,231 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.15cm]{geometry}
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue}
+\title{LED-Defined Region of Interest for Early-Fusion Semantic Segmentation}
+\author{}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This note formalizes a semantic-segmentation architecture in which a controllable
+matrix-lighting system defines a spatial region of interest (ROI) for the next
+RGB inference. The active lighting-element state is mapped into image coordinates,
+used to gate the RGB image, and retained as an auxiliary input channel. An optional
+task-progress controller selects the illuminated region from previous semantic
+predictions and, where available, a map or pose estimate. The formulation is
+generic and applies to binary tasks such as worked/unworked, cleared/not cleared,
+or mown/not mown terrain.
+\end{abstract}
+
+\section{Problem definition}
+At time $t$, a mobile machine captures an RGB image and must segment a scene into
+two semantic classes. For example, class 1 may mean \emph{already worked} and
+class 2 \emph{still to be worked}. Let the image be
+\[
+ I_t \in [0,1]^{H\times W\times 3}.
+\]
+The goal is to predict a semantic label for each evaluated pixel while, when
+operating under limited illumination, restricting high-resolution image processing
+to a task-relevant region selected by the controllable lighting system.
+
+\section{Lighting state and image-aligned mask}
+Let the lighting array contain $N$ individually controllable elements. Its state
+at time $t$ is
+\[
+ \mathbf{a}_t=(a_{t,1},\ldots,a_{t,N})^\top,\qquad
+ a_{t,j}\in\{0,1\}.
+\]
+For dimmable elements, $a_{t,j}\in[0,1]$ can represent the commanded intensity.
+
+A calibrated mapping operator $\mathcal{P}_{\Theta}$ converts the element state
+into an image-aligned coverage map:
+\[
+ M_t = \mathcal{P}_{\Theta}(\mathbf{a}_t)
+ \in [0,1]^{H\times W}.
+\]
+Here $\Theta$ represents the camera--headlamp calibration and projection model.
+In a binary implementation, $M_t(u,v)=1$ indicates that pixel $(u,v)$ lies in
+the estimated image support associated with active lighting elements; zero
+indicates that it is outside the selected support. In a soft implementation,
+$M_t(u,v)$ is a confidence or coverage weight. This map represents calibrated
+geometric coverage, not guaranteed irradiance at the observed surface.
+
+For a hard ROI, define
+\[
+ \Omega_t=\{(u,v)\mid M_t(u,v)>\tau\},\qquad
+ B_t(u,v)=\mathbb{1}[M_t(u,v)>\tau],
+\]
+where $\tau$ is a configurable threshold. The binary mask $B_t$ is broadcast
+over the RGB channels.
+
+\section{RGB gating and early fusion}
+The gated RGB tensor is defined as
+\[
+ I^{\mathrm{ROI}}_t(u,v,c)=I_t(u,v,c)B_t(u,v),
+ \quad c\in\{1,2,3\}.
+\]
+Equivalently,
+\[
+ I^{\mathrm{ROI}}_t=I_t\odot\operatorname{rep}_3(B_t),
+\]
+where $\odot$ denotes element-wise multiplication and $\operatorname{rep}_3$
+replicates the spatial mask over the three colour channels.
+
+The early-fusion input is
+\[
+ X_t=\operatorname{Concat}_{\mathrm{ch}}
+ \left(I^{\mathrm{ROI}}_t,B_t\right)
+ \in [0,1]^{H\times W\times 4}.
+\]
+The first three channels contain the selected RGB pixels; the fourth channel
+explicitly identifies which pixels were retained by the ROI mask. This channel
+helps distinguish pixels suppressed by the gate from naturally dark pixels.
+If the implementation uses only $I^{\mathrm{ROI}}_t$, the mask channel can be
+omitted, but the model then receives less explicit information about the gate.
+
+\section{Two-class semantic segmentation}
+Let $f_{\phi}$ denote a segmentation network with trainable parameters $\phi$.
+It produces two per-pixel logits:
+\[
+ Z_t=f_{\phi}(X_t)\in\mathbb{R}^{H\times W\times 2}.
+\]
+The softmax probabilities are
+\[
+ p_{t,k}(u,v)=
+ \frac{\exp(Z_{t,k}(u,v))}
+ {\sum_{j=1}^{2}\exp(Z_{t,j}(u,v))},\quad k\in\{1,2\}.
+\]
+For pixels inside the ROI, the predicted class is
+\[
+ \widehat{Y}_t(u,v)=\arg\max_{k\in\{1,2\}}p_{t,k}(u,v),
+ \quad (u,v)\in\Omega_t.
+\]
+Pixels outside $\Omega_t$ are \emph{not evaluated by this ROI inference}. They
+must not automatically be interpreted as either semantic class.
+
+Let $Y_t(u,v)\in\{1,2\}$ be the ground-truth label and let
+$V_t(u,v)=B_t(u,v)\,Q_t(u,v)$, where $Q_t$ is an optional validity mask for
+labelled pixels. A masked cross-entropy loss is
+\[
+ \mathcal{L}_{\mathrm{seg}}(\phi)=
+ -\frac{1}{\sum_{u,v}V_t(u,v)+\epsilon}
+ \sum_{u=1}^{H}\sum_{v=1}^{W}
+ V_t(u,v)\log p_{t,Y_t(u,v)}(u,v).
+\]
+For minibatch training, numerator and denominator are summed across images.
+Training samples should include varied ROI shapes and lighting states so that
+the model does not merely learn a spurious association between illumination and
+semantic class.
+
+\section{Selecting the ROI from task progress}
+The lighting mask is not itself a semantic label. A separate task controller can
+choose the next ROI using prior predictions and optional localization/map data.
+Let $H_{t-1}$ denote the history state, which may contain previous segmentation
+outputs, confidence, the estimated machine pose, task boundaries and progress.
+A generic policy is
+\[
+ \mathbf{a}_t=\pi(H_{t-1},\,\widehat{\mathbf{p}}_t,\,\mathcal{W},\,\mathbf{r}_t),
+\]
+where $\widehat{\mathbf{p}}_t$ is an optional estimated pose, $\mathcal{W}$
+describes the work-area map or boundary, and $\mathbf{r}_t$ is the current task
+state. If no reliable pose is available, the policy may use image-space tracking
+or previous detections alone, but it must represent the resulting uncertainty.
+
+The active commands are then projected to obtain $M_t$ and $B_t$, which gate the
+next image. This gives the loop
+\[
+ \widehat{Y}_{t-1},H_{t-1}
+ \longrightarrow \pi
+ \longrightarrow \mathbf{a}_t
+ \longrightarrow \mathcal{P}_{\Theta}
+ \longrightarrow B_t
+ \longrightarrow I^{\mathrm{ROI}}_t
+ \longrightarrow f_{\phi}
+ \longrightarrow \widehat{Y}_t.
+\]
+An initial full-scene or broad-illumination phase may be used to establish the
+task region. The ROI can then be updated as the machine progresses, while
+periodic wider observations can be scheduled to refresh context and detect
+unexpected obstacles or boundary changes.
+
+\section{Compute implications}
+Multiplying a full-resolution image by a mask does \emph{not}, by itself, reduce
+the FLOPs of a conventional dense convolutional network: the network still
+processes the full tensor. A real computational reduction requires the ROI to
+be executed as a crop, tiled/sparse inference, or a compute-aware ROI pipeline.
+If a crop is used, the crop coordinates and mask must be transformed consistently,
+and predictions need to be mapped back to image coordinates.
+
+The retained RGB area fraction is
+\[
+ \rho_t=\frac{|\Omega_t|}{HW}.
+\]
+For an idealized crop-based method, $\rho_t$ indicates the fraction of image area
+retained, but it is not itself a guaranteed speedup factor: network overhead,
+crop shape, resizing and hardware execution all matter.
+
+\section{Operational limitations and safeguards}
+\begin{enumerate}[label=\textbf{S\arabic*.},leftmargin=*]
+ \item \textbf{Coverage is not ground truth.} Active LED commands describe intended
+ beam state. Actual visibility depends on range, occlusion, surface reflectance,
+ weather, beam overlap, exposure and calibration.
+ \item \textbf{ROI-only predictions are partial.} The model cannot reliably label
+ unseen or masked-out regions from the current gated image alone. Use a separate
+ low-resolution context stream, periodic wide observations, or an explicit
+ \emph{unobserved} state if full-area awareness is required.
+ \item \textbf{Avoid self-reinforcing errors.} The controller should not select a
+ region solely because the previous model labelled it as the target class.
+ Track uncertainty, retain boundary/obstacle checks and periodically observe
+ outside the current ROI.
+ \item \textbf{Day/night transition.} A controller can expand or shift the ROI as
+ ambient illumination decreases, but it should use measured image quality or
+ ambient-light sensing in addition to the LED command state. LED activity alone
+ is not a reliable day/night detector.
+ \item \textbf{Safety.} For a mobile machine, the ROI segmentation must not be the
+ sole source of collision avoidance or work-area-boundary enforcement.
+ \end{enumerate}
+
+\section{Suggested ablation study}
+Compare at least the following:
+\begin{enumerate}[label=\textbf{A\arabic*.},leftmargin=*]
+ \item RGB-only full-frame segmentation;
+ \item full-frame early fusion of RGB and $B_t$ without gating;
+ \item gated RGB plus the mask channel, evaluated only inside $\Omega_t$;
+ \item crop-based ROI inference with predictions projected back to the full image;
+ \item ROI inference with periodic broad/context observations.
+\end{enumerate}
+Report class-wise IoU and F1, boundary quality, obstacle/boundary recall, latency,
+memory, retained area fraction $\rho_t$, and performance during day, night and
+transition conditions. Test with ROI policies and lighting patterns that differ
+from training. The central empirical question is whether the method reduces
+actual compute while maintaining sufficient semantic and safety-relevant
+context.
+
+\section{Preliminary prior-art framing}
+This formulation is a technical model, not a patentability opinion. A preliminary
+search identified related disclosures involving matrix-light control coupled
+with neural perception, illumination-aware segmentation, and adaptive
+illumination. The distinction to investigate is narrower: using a calibrated map
+of the \emph{currently active illumination elements} to define the spatial support
+of the RGB input for task-progress-driven semantic segmentation, with the
+selection policy based on prior scene/task state and optional localization.
+That distinction must be assessed against the full claims and disclosure of
+relevant documents, not titles or abstracts alone.
+
+\begin{itemize}[leftmargin=*]
+ \item WO2024110154A1, \emph{Matrix lighting control system for object recognition
+ for automated driving}: \url{https://patents.google.com/patent/WO2024110154A1/en}
+ \item US20230252637A1, \emph{System and method for improving image segmentation}:
+ \url{https://patents.google.com/patent/US20230252637A1/en}
+ \item US20230171505A1, \emph{Method and system for zone-wise adaptive illumination
+ of objects}: \url{https://patents.google.com/patent/US20230171505A1/en}
+\end{itemize}
+
+\end{document}
