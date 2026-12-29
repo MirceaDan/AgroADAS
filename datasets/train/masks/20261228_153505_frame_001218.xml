@@ -1,7 +1,7 @@
 <annotation>
-	<folder>sample</folder>
+	<folder>masks</folder>
 	<filename>20261228_153505_frame_001218.jpg</filename>
-	<path>C:\Projects\AgroADAS\datasets\sample\20261228_153505_frame_001218.jpg</path>
+	<path>C:\Projects\AgroADAS\datasets\train\masks\20261228_153505_frame_001218.jpg</path>
 	<source>
 		<database>Unknown</database>
 	</source>
@@ -17,34 +17,34 @@
 		<truncated>1</truncated>
 		<difficult>0</difficult>
 		<bndbox>
-			<xmin>2641</xmin>
-			<ymin>1108</ymin>
+			<xmin>2634</xmin>
+			<ymin>1103</ymin>
 			<xmax>3840</xmax>
 			<ymax>2160</ymax>
 		</bndbox>
 	</object>
 	<object>
-		<name>plow</name>
+		<name>unplowed</name>
 		<pose>Unspecified</pose>
 		<truncated>1</truncated>
 		<difficult>0</difficult>
 		<bndbox>
-			<xmin>1941</xmin>
-			<ymin>1113</ymin>
-			<xmax>3038</xmax>
+			<xmin>2070</xmin>
+			<ymin>1092</ymin>
+			<xmax>3087</xmax>
 			<ymax>2160</ymax>
 		</bndbox>
 	</object>
 	<object>
-		<name>plow</name>
+		<name>path</name>
 		<pose>Unspecified</pose>
 		<truncated>1</truncated>
 		<difficult>0</difficult>
 		<bndbox>
-			<xmin>1528</xmin>
-			<ymin>1049</ymin>
+			<xmin>1646</xmin>
+			<ymin>1021</ymin>
 			<xmax>3840</xmax>
-			<ymax>2154</ymax>
+			<ymax>2159</ymax>
 		</bndbox>
 	</object>
 </annotation>

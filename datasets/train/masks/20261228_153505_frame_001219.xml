@@ -1,7 +1,7 @@
 <annotation>
-	<folder>sample</folder>
+	<folder>masks</folder>
 	<filename>20261228_153505_frame_001219.jpg</filename>
-	<path>C:\Projects\AgroADAS\datasets\sample\20261228_153505_frame_001219.jpg</path>
+	<path>C:\Projects\AgroADAS\datasets\train\masks\20261228_153505_frame_001219.jpg</path>
 	<source>
 		<database>Unknown</database>
 	</source>
@@ -24,7 +24,7 @@
 		</bndbox>
 	</object>
 	<object>
-		<name>plow</name>
+		<name>unplowed</name>
 		<pose>Unspecified</pose>
 		<truncated>1</truncated>
 		<difficult>0</difficult>

@@ -70,7 +70,7 @@
     },
     {
       "type": "polygon",
-      "label": "plow",
+      "label": "unplowed",
       "difficult": false,
       "bbox": [
         2174.571428571429,

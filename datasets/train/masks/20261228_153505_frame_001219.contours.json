@@ -70,7 +70,7 @@
     },
     {
       "type": "contour",
-      "label": "plow",
+      "label": "unplowed",
       "difficult": false,
       "bbox": [
         2056.9487179487182,
