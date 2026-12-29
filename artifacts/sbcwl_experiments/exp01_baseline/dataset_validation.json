@@ -1,0 +1,52 @@
+{
+  "dataset_dir": "datasets/train",
+  "total_images": 22,
+  "unique_images_by_md5": 15,
+  "duplicate_image_groups": {
+    "6b5480cbc0528ab8acc6a5d06bc58aef": [
+      "20261228_153505_frame_001218.jpg",
+      "20261228_153505_frame_001219.jpg",
+      "20261228_153505_frame_001220.jpg",
+      "20261228_153505_frame_001221.jpg"
+    ],
+    "385f0b92530217011d7f503904f144ce": [
+      "20261228_153505_frame_001222.jpg",
+      "20261228_153505_frame_001223.jpg",
+      "20261228_153505_frame_001224.jpg",
+      "20261228_153505_frame_001225.jpg"
+    ],
+    "4ffb88a075ac891ff0d3b26fa23e94b2": [
+      "20261228_153505_frame_001226.jpg",
+      "20261228_153505_frame_001227.jpg"
+    ]
+  },
+  "sessions": {
+    "20231229_131009": 1,
+    "20261226_134117": 10,
+    "20261228_152407": 1,
+    "20261228_153505": 10
+  },
+  "usable_waypoint_sequences": 22,
+  "samples_with_both_plowed_and_unplowed": 22,
+  "polygon_label_counts": {
+    "unplowed": 22,
+    "plowed": 22,
+    "path": 34
+  },
+  "unknown_label_counts": {},
+  "waypoint_length_distribution": {
+    "5": 22
+  },
+  "pixel_class_fractions": {
+    "background": 0.6458,
+    "unplowed": 0.0882,
+    "plowed": 0.2079,
+    "path": 0.0582
+  },
+  "warning_count": 1,
+  "error_count": 0,
+  "warnings": [
+    "20231229_131009.png: conflicting keypoints in masks/ and waypoints/; using waypoints/"
+  ],
+  "errors": []
+}

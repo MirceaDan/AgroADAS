@@ -1,0 +1,26 @@
+{
+  "dataset_dir": "datasets/train",
+  "output_dir": "artifacts/sbcwl_experiments/exp01_baseline",
+  "device": "cuda",
+  "seed": 42,
+  "epochs": 40,
+  "batch_size": 4,
+  "lr": 0.0003,
+  "weight_decay": 0.0001,
+  "image_width": 512,
+  "image_height": 288,
+  "num_classes": 4,
+  "class_names": [
+    "background",
+    "unplowed",
+    "plowed",
+    "path"
+  ],
+  "num_waypoints": 5,
+  "lambda_seg": 1.0,
+  "lambda_wp": 5.0,
+  "lambda_bc": 0.5,
+  "pretrained_backbone": true,
+  "keep_duplicates": false,
+  "use_offset_bc": true
+}

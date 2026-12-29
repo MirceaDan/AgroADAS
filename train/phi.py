@@ -54,6 +54,21 @@ from typing import Dict, List, Tuple
 Point = Tuple[int, int]
 
 # -------------------------------------------------------------------------
+# Largest Connected Component
+# -------------------------------------------------------------------------
+def largest_component(binary_mask: np.ndarray) -> np.ndarray:
+    """Returns only the largest 8-connected foreground component."""
+    binary = (binary_mask > 0).astype(np.uint8)
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(
+        binary, connectivity=8
+    )
+    if num_labels <= 1:
+        return binary
+    largest_idx = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    return (labels == largest_idx).astype(np.uint8)
+
+
+# -------------------------------------------------------------------------
 # Boundary Extraction
 # -------------------------------------------------------------------------
 def extract_boundary(label_map: np.ndarray) -> np.ndarray:
@@ -77,11 +92,34 @@ def extract_boundary(label_map: np.ndarray) -> np.ndarray:
         Binary image containing only boundary pixels.
     """
     labels = label_map.astype(np.uint8)
-    kernel = np.ones((3,3), np.uint8)
+    kernel = np.ones((3, 3), np.uint8)
     dilated = cv2.dilate(labels, kernel)
     eroded = cv2.erode(labels, kernel)
     boundary = (dilated != eroded).astype(np.uint8)
     return boundary
+
+
+def extract_navigation_boundary(
+    label_map: np.ndarray,
+    unplowed_id: int = 1,
+    plowed_id: int = 2,
+) -> np.ndarray:
+    """Extract the primary navigation boundary from a semantic label map.
+
+    Prioritizes the plowed <-> unplowed transition when both classes are
+    present; otherwise falls back to the general semantic boundary ∂L.
+    """
+    labels = label_map.astype(np.uint8)
+    has_unplowed = bool(np.any(labels == unplowed_id))
+    has_plowed = bool(np.any(labels == plowed_id))
+    if has_unplowed and has_plowed:
+        kernel = np.ones((5, 5), np.uint8)
+        u_dil = cv2.dilate((labels == unplowed_id).astype(np.uint8), kernel)
+        p_dil = cv2.dilate((labels == plowed_id).astype(np.uint8), kernel)
+        interface = ((u_dil > 0) & (p_dil > 0)).astype(np.uint8)
+        if interface.any():
+            return interface
+    return extract_boundary(labels)
 
 # -------------------------------------------------------------------------
 # Boundary Pixels
@@ -309,8 +347,12 @@ def sample_boundary(points: List[Point],
 # -------------------------------------------------------------------------
 # Phi Operator
 # -------------------------------------------------------------------------
-def phi(label_map: np.ndarray,
-        num_waypoints: int = 5) -> np.ndarray:
+def phi(
+    label_map: np.ndarray,
+    num_waypoints: int = 5,
+    use_navigation_boundary: bool = True,
+    normalize: bool = False,
+) -> np.ndarray:
     """
     Boundary-to-Waypoint Mapping Operator
 
@@ -319,88 +361,44 @@ def phi(label_map: np.ndarray,
     Parameters
     ----------
     label_map
-
-        Integer semantic segmentation.
-
+        Integer semantic segmentation [H, W].
     num_waypoints
-
         Number of generated waypoints.
+    use_navigation_boundary
+        If True, prioritize the plowed <-> unplowed interface when both exist.
+    normalize
+        If True, return normalized coordinates in [0, 1] instead of pixels.
 
     Returns
     -------
-
-    ndarray [N,2]
-
-        Ordered image-space waypoints
-
-            (u,v)
+    ndarray [N, 2]
+        Ordered image-space waypoints (u, v).
     """
     H, W = label_map.shape[:2]
 
-    #
-    # Step 1
-    #
-    boundary = extract_boundary(label_map)
-
-    #
-    # Step 2
-    #
+    boundary = (
+        extract_navigation_boundary(label_map)
+        if use_navigation_boundary
+        else extract_boundary(label_map)
+    )
     boundary = largest_component(boundary)
-
-    #
-    # Step 3
-    #
     points = boundary_pixels(boundary)
 
-    #
-    # Fallback
-    #
     if len(points) < 2:
-        return np.array([
-            [
-                W/2.0,
-                H*(0.9-i*0.1)
-            ]
+        waypoints = np.array(
+            [[W / 2.0, H * (0.9 - i * 0.1)] for i in range(num_waypoints)],
+            dtype=np.float32,
+        )
+    else:
+        graph = build_graph(points)
+        start = select_start_node(points, W)
+        ordered = order_boundary(graph, start)
+        s = arc_length(ordered)
+        waypoints = sample_boundary(ordered, s, num_waypoints)
 
-            for i in range(num_waypoints)
-        ], dtype=np.float32)
-
-    #
-    # Step 4
-    #
-    graph = build_graph(points)
-
-    #
-    # Step 5
-    #
-    start = select_start_node(
-        points,
-        W
-    )
-
-    #
-    # Step 6
-    #
-    ordered = order_boundary(
-        graph,
-        start
-    )
-
-    #
-    # Step 7
-    #
-    s = arc_length(
-        ordered
-    )
-
-    #
-    # Step 8
-    #
-    waypoints = sample_boundary(
-        ordered,
-        s,
-        num_waypoints
-    )
+    if normalize and W > 0 and H > 0:
+        waypoints = waypoints / np.array([float(W), float(H)], dtype=np.float32)
+        waypoints = np.clip(waypoints, 0.0, 1.0)
 
     return waypoints
 
