@@ -82,21 +82,21 @@ Semantic Boundary Constrained Waypoint Learning (**SBCWL**, `train/`) jointly pr
 
 #### Held-Out Validation Sessions (Unseen)
 
-![Validation Overlay — 20231229_131009](docs/images/sbcwl_exp01/val_20231229_131009.png)
+![Validation Overlay — 20231229_131009](https://github.com/MirceaDan/AgroADAS/blob/main/artifacts/sbcwl_experiments/exp01_baseline/overlays/train_20261226_134117_frame_000001.png)
 *`val:20231229_131009` — Unseen camera perspective with furrow on the far right (`u ≈ 0.71`). `unplowed` is misclassified as `plowed`, shifting waypoints toward image center (`ADE = 112.8 px`, `Lateral MAE = 111.1 px`).*
 
-![Validation Overlay — 20261228_152407](docs/images/sbcwl_exp01/val_20261228_152407.png)
+![Validation Overlay — 20261228_152407]([docs/images/sbcwl_exp01/val_20261228_152407.png](https://github.com/MirceaDan/AgroADAS/blob/main/artifacts/sbcwl_experiments/exp01_baseline/overlays/train_20261226_134117_frame_000002.png))
 *`val:20261228_152407` — Unseen snow-covered soil. `path` generalizes (`IoU = 0.681`), while snow disrupts `unplowed` segmentation and pulls waypoints leftward (`ADE = 63.3 px`, `Lateral MAE = 57.6 px`).*
 
 #### Training Session Samples
 
-![Training Overlay — 20261226_134117_frame_000001](docs/images/sbcwl_exp01/train_20261226_134117_frame_000001.png)
+![Training Overlay — 20261226_134117_frame_000001]([docs/images/sbcwl_exp01/train_20261226_134117_frame_000001.png](https://github.com/MirceaDan/AgroADAS/blob/main/artifacts/sbcwl_experiments/exp01_baseline/overlays/train_20261228_153505_frame_001227.png))
 *`train:20261226_134117_frame_000001` — Clean `plowed`/`unplowed`/`path` segmentation, sharp navigation boundary, and closely aligned waypoints (`ADE = 9.8 px`, `Lateral MAE = 7.0 px`).*
 
-![Training Overlay — 20261226_134117_frame_000002](docs/images/sbcwl_exp01/train_20261226_134117_frame_000002.png)
+![Training Overlay — 20261226_134117_frame_000002]([docs/images/sbcwl_exp01/train_20261226_134117_frame_000002.png](https://github.com/MirceaDan/AgroADAS/blob/main/artifacts/sbcwl_experiments/exp01_baseline/overlays/val_20231229_131009.png))
 *`train:20261226_134117_frame_000002` — Consistent boundary extraction and offset waypoint tracking (`ADE = 9.4 px`, `Lateral MAE = 7.9 px`).*
 
-![Training Overlay — 20261228_153505_frame_001227](docs/images/sbcwl_exp01/train_20261228_153505_frame_001227.png)
+![Training Overlay — 20261228_153505_frame_001227](d[ocs/images/sbcwl_exp01/train_20261228_153505_frame_001227.png](https://github.com/MirceaDan/AgroADAS/blob/main/artifacts/sbcwl_experiments/exp01_baseline/overlays/val_20261228_152407.png))
 *`train:20261228_153505_frame_001227` — Opposite-side furrow (`plowed` on right, `unplowed` in center) accurately segmented and tracked (`ADE = 10.1 px`, `Lateral MAE = 8.1 px`).*
 
 ---
