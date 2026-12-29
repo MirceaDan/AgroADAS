@@ -60,6 +60,47 @@ Required Google Cloud Console configuration:
 
 ---
 
+## SBCWL — First Training Run (`exp01_baseline`)
+
+Semantic Boundary Constrained Waypoint Learning (**SBCWL**, `train/`) jointly predicts 4-class semantic segmentation (`background`, `unplowed`, `plowed`, `path`) and 5 ordered normalized navigation waypoints `(u, v) ∈ [0, 1]²` using a shared ResNet-18 backbone (`AgriBoundaryNet`, 14.6M params), a multi-scale FPN/UNet segmentation decoder (`512×288`), and a CoordConv + semantic/boundary-conditioned `WaypointHead`.
+
+- **Dataset & Leak-Free Split**: 22 annotated frames across 4 recording sessions (`15` unique images after MD5 deduplication of repeated frames in `20261228_153505`).
+  - **Train**: 13 unique images from 2 sessions (`20261226_134117` [10], `20261228_153505` [3]).
+  - **Validation**: 2 completely unseen sessions (`20231229_131009`, `20261228_152407`).
+- **Objective & Config**: `L = 1.0·(L_Dice + L_CE) + 5.0·L_wp + 0.5·L_bc` (offset-aware boundary consistency in normalized `[0, 1]` units), 40 epochs, batch size 4, AdamW (`lr=3e-4`, `wd=1e-4`), `seed=42`, NVIDIA RTX 5080 (47.7 s total; best checkpoint at epoch 11: `artifacts/sbcwl_experiments/exp01_baseline/best_model.pth`).
+
+| Split | Total Loss | Seg Loss | WP MSE (norm) | BC Loss | mIoU | Plowed IoU | Unplowed IoU | Path IoU | ADE (px) | Lateral MAE (px) | Order Monotonic |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| **Train** (13 unique, 2 sessions) | 0.8712 | 0.8668 | 0.00086 | 0.00040 | 0.854 | 0.951 | 0.854 | 0.654 | 9.96 | 7.00 | 100% |
+| **Val** (2 unseen sessions) | 1.6669 | 1.4704 | 0.03618 | 0.03126 | 0.464 | 0.521 | 0.004 | 0.681 | 88.05 | 84.33 | 100% |
+
+> **Interpretation**: End-to-end implementation correctness and optimization are verified, but **cross-session navigation generalization is not yet achieved** with 13 unique training images. On unseen sessions (shifted furrow perspective and snow-covered soil), `unplowed` segmentation collapses and predicted waypoints drift toward the training-set horizontal mean.
+
+### Qualitative Overlays (GT vs. Predicted)
+
+*Legend: Brown = `plowed`, Green = `unplowed`, Blue = `path`, Yellow = extracted `plowed ↔ unplowed` navigation boundary, Green polyline (`G0–G4`) = manual ground-truth waypoints, Red polyline (`P0–P4`) = predicted waypoints.*
+
+#### Held-Out Validation Sessions (Unseen)
+
+![Validation Overlay — 20231229_131009](docs/images/sbcwl_exp01/val_20231229_131009.png)
+*`val:20231229_131009` — Unseen camera perspective with furrow on the far right (`u ≈ 0.71`). `unplowed` is misclassified as `plowed`, shifting waypoints toward image center (`ADE = 112.8 px`, `Lateral MAE = 111.1 px`).*
+
+![Validation Overlay — 20261228_152407](docs/images/sbcwl_exp01/val_20261228_152407.png)
+*`val:20261228_152407` — Unseen snow-covered soil. `path` generalizes (`IoU = 0.681`), while snow disrupts `unplowed` segmentation and pulls waypoints leftward (`ADE = 63.3 px`, `Lateral MAE = 57.6 px`).*
+
+#### Training Session Samples
+
+![Training Overlay — 20261226_134117_frame_000001](docs/images/sbcwl_exp01/train_20261226_134117_frame_000001.png)
+*`train:20261226_134117_frame_000001` — Clean `plowed`/`unplowed`/`path` segmentation, sharp navigation boundary, and closely aligned waypoints (`ADE = 9.8 px`, `Lateral MAE = 7.0 px`).*
+
+![Training Overlay — 20261226_134117_frame_000002](docs/images/sbcwl_exp01/train_20261226_134117_frame_000002.png)
+*`train:20261226_134117_frame_000002` — Consistent boundary extraction and offset waypoint tracking (`ADE = 9.4 px`, `Lateral MAE = 7.9 px`).*
+
+![Training Overlay — 20261228_153505_frame_001227](docs/images/sbcwl_exp01/train_20261228_153505_frame_001227.png)
+*`train:20261228_153505_frame_001227` — Opposite-side furrow (`plowed` on right, `unplowed` in center) accurately segmented and tracked (`ADE = 10.1 px`, `Lateral MAE = 8.1 px`).*
+
+---
+
 ## Building & Running (Docker-First Workflow)
 
 All builds and automated tests run inside the prebuilt `agroadas-dev:cuda12.8-ubuntu24.04` Docker image without modifying host toolchains.
@@ -88,3 +129,4 @@ See [`android/README.md`](android/README.md) for signing, installation (`adb ins
 | Raspberry Pi `CAPTURE_IMAGE` & `FETCH_IMAGE` | **Verified with mock & `capture.py` CLI in Docker** | Verified end-to-end over TCP with mock scripts, timeout, duplicate rejection, missing script, and image retrieval. **Not yet tested with a physical PiCamera2 sensor.** |
 | Android 3D Home, Google Maps work-area, TCP capture | **Unit-tested & APK-verified in Docker** | JVM unit tests + `aapt2`/`apksigner` pass. **Not yet tested on a physical Android phone** (no device/emulator attached on this host). |
 | RSSI Wi-Fi Ranging (`localization/rssi_ranging/`) | **Unit-tested with synthetic/recorded data** | **Physical Raspberry Pi 4B ↔ Android hotspot field validation is pending** real hardware measurements across orientations and outdoor conditions. |
+| SBCWL Multi-Task Perception (`train/`) | **Unit-tested & first GPU run completed (`exp01_baseline`)** | 7/7 unit tests pass (`tests/python/test_sbcwl.py`); training converges on 13 unique images (`ADE = 9.96 px`), but unseen-session generalization (`val ADE = 88.05 px`) requires a larger, more diverse multi-session dataset before field use. |
